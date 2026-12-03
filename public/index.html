@@ -2,49 +2,177 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="color-scheme" content="dark light" />
-    <title>Locating Legacies Atlas</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      href="https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,400;0,600;0,700;0,900;1,400;1,600&family=IBM+Plex+Sans:wght@300;400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap"
-      rel="stylesheet"
+    <title>Locating Legacies Atlas — Interactive map of slavery memorials on U.S. campuses</title>
+    <meta
+      name="description"
+      content="Explore an interactive map of memorials, markers, buildings and landscapes that acknowledge the legacies of slavery at U.S. colleges and universities, drawn from the Locating Slavery's Legacies project."
     />
-    <link
-      rel="stylesheet"
-      href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
-      integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY="
-      crossorigin=""
+    <meta name="robots" content="index, follow, max-image-preview:large" />
+    <link rel="canonical" href="https://llmap-iota.vercel.app/" />
+    <meta name="theme-color" content="#171b15" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#f7f1e4" media="(prefers-color-scheme: light)" />
+
+    <!-- Social / link previews -->
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Locating Legacies Atlas" />
+    <meta property="og:title" content="Locating Legacies Atlas" />
+    <meta
+      property="og:description"
+      content="An interactive map of memorials to the enslaved and the legacies of slavery at U.S. colleges and universities."
     />
+    <meta property="og:url" content="https://llmap-iota.vercel.app/" />
+    <meta property="og:image" content="https://llmap-iota.vercel.app/og-image.jpg" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="Locating Legacies Atlas — a map of memorials across the American South" />
+    <meta property="og:locale" content="en_US" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Locating Legacies Atlas" />
+    <meta
+      name="twitter:description"
+      content="An interactive map of memorials to the enslaved and the legacies of slavery at U.S. colleges and universities."
+    />
+    <meta name="twitter:image" content="https://llmap-iota.vercel.app/og-image.jpg" />
+
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="icon" href="/favicon-32.png" sizes="32x32" type="image/png" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="manifest" href="/site.webmanifest" />
+    <link rel="sitemap" type="application/xml" href="/sitemap.xml" />
+
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "WebSite",
+            "@id": "https://llmap-iota.vercel.app/#website",
+            "url": "https://llmap-iota.vercel.app/",
+            "name": "Locating Legacies Atlas",
+            "description": "An interactive map of memorials to the enslaved and the legacies of slavery at U.S. colleges and universities.",
+            "inLanguage": "en",
+            "potentialAction": {
+              "@type": "SearchAction",
+              "target": {
+                "@type": "EntryPoint",
+                "urlTemplate": "https://llmap-iota.vercel.app/?q={search_term_string}"
+              },
+              "query-input": "required name=search_term_string"
+            }
+          },
+          {
+            "@type": "WebApplication",
+            "@id": "https://llmap-iota.vercel.app/#app",
+            "name": "Locating Legacies Atlas",
+            "url": "https://llmap-iota.vercel.app/",
+            "applicationCategory": "ReferenceApplication",
+            "operatingSystem": "Any",
+            "browserRequirements": "Requires JavaScript",
+            "isAccessibleForFree": true,
+            "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
+            "about": [
+              { "@type": "Thing", "name": "Slavery in the United States" },
+              { "@type": "Thing", "name": "Memorials" },
+              { "@type": "Thing", "name": "Colleges and universities" }
+            ],
+            "isBasedOn": {
+              "@type": "Dataset",
+              "name": "Locating Slavery's Legacies",
+              "url": "https://locatinglegacies.org/"
+            }
+          }
+        ]
+      }
+    </script>
+
+    <!-- Fast start: data, fonts and the map engine all load from this origin, in parallel -->
+    <link rel="preload" href="/data/legacies.json" as="fetch" crossorigin="anonymous" />
+    <link rel="preload" href="/fonts/ibm-plex-sans-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin="anonymous" />
+    <link rel="preload" href="/fonts/playfair-display-latin-600-normal.woff2" as="font" type="font/woff2" crossorigin="anonymous" />
+    <link rel="preconnect" href="https://basemaps.cartocdn.com" crossorigin />
+    <link rel="preconnect" href="https://tiles.basemaps.cartocdn.com" crossorigin />
+    <script>
+      // Start downloading the map engine immediately — unless this Apple device
+      // used Apple Maps last time, in which case MapKit will be loaded instead.
+      (function () {
+        var stored = null;
+        try { stored = localStorage.getItem("llmap-engine"); } catch (e) {}
+        if (stored === "mapkit" && !/[?&]map=standard/.test(location.search)) {
+          var l0 = document.createElement("link");
+          l0.rel = "preconnect"; l0.href = "https://cdn.apple-mapkit.com"; l0.crossOrigin = "";
+          document.head.appendChild(l0);
+          return;
+        }
+        var l1 = document.createElement("link");
+        l1.rel = "preload"; l1.as = "script"; l1.href = "/vendor/maplibre-gl.js";
+        document.head.appendChild(l1);
+        var l2 = document.createElement("link");
+        l2.rel = "stylesheet"; l2.href = "/vendor/maplibre-gl.css";
+        document.head.appendChild(l2);
+      })();
+    </script>
+    <link rel="stylesheet" href="/fonts/fonts.css" />
     <link rel="stylesheet" href="/styles.css" />
   </head>
   <body data-theme="dark">
-    <div class="grain"></div>
+    <a class="skip-link" href="#map">Skip to map</a>
+    <a class="skip-link" href="#results-list">Skip to memorial index</a>
 
-    <div class="app">
+    <div class="grain" aria-hidden="true"></div>
+
+    <div class="app" id="app">
 
       <!-- ── Topbar ─────────────────────────────────────── -->
       <header class="topbar">
         <div class="topbar-brand">
-          <div class="brand-pip"></div>
-          <div>
-            <span class="brand-title">Locating Legacies Atlas</span>
+          <div class="brand-pip" aria-hidden="true"></div>
+          <div class="brand-text">
+            <h1 class="brand-title">Locating Legacies Atlas</h1>
             <span class="brand-sub">
               An interface over
-              <a href="https://locatinglegacies.org" target="_blank" rel="noreferrer" class="brand-link">locatinglegacies.org</a>
+              <a href="https://locatinglegacies.org" target="_blank" rel="noopener" class="brand-link">locatinglegacies.org<span class="visually-hidden"> (opens in a new tab)</span></a>
             </span>
           </div>
         </div>
 
+        <!-- Mobile only: search collapses into this button -->
+        <div class="mobile-actions">
+          <button
+            class="mobile-search-btn"
+            id="mobile-search-btn"
+            type="button"
+            aria-haspopup="dialog"
+            aria-controls="search-sheet"
+            aria-expanded="false"
+          >
+            <svg aria-hidden="true" focusable="false" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="6.5" cy="6.5" r="4.5"/><path d="M10 10l3.5 3.5" stroke-linecap="round"/></svg>
+            <span class="mobile-search-label" id="mobile-search-label">Search</span>
+            <span class="mobile-search-badge" id="mobile-search-badge" hidden></span>
+          </button>
+        </div>
+
         <div class="topbar-controls">
-          <label class="search-wrap">
-            <svg class="search-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="6.5" cy="6.5" r="4.5"/><path d="M10 10l3.5 3.5" stroke-linecap="round"/></svg>
-            <input id="search-input" class="topbar-input" type="search" placeholder="Search memorials, places, people&hellip;" autocomplete="off" />
-          </label>
-          <select id="type-filter" class="topbar-select">
-            <option value="all">All types</option>
-          </select>
+          <div class="search-fields" id="search-fields" role="search" aria-label="Filter memorials">
+            <div class="search-wrap">
+              <label class="visually-hidden" for="search-input">Search memorials, places and people</label>
+              <svg class="search-icon" aria-hidden="true" focusable="false" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="6.5" cy="6.5" r="4.5"/><path d="M10 10l3.5 3.5" stroke-linecap="round"/></svg>
+              <input
+                id="search-input"
+                class="topbar-input"
+                type="search"
+                placeholder="Search memorials, places, people&hellip;"
+                autocomplete="off"
+                enterkeyhint="search"
+                aria-describedby="results-note"
+              />
+            </div>
+            <label class="visually-hidden" for="type-filter">Filter by memorial type</label>
+            <select id="type-filter" class="topbar-select">
+              <option value="all">All types</option>
+            </select>
+          </div>
           <div class="theme-toggle" role="group" aria-label="Color theme">
             <button class="theme-btn is-active" id="theme-dark-btn" data-theme-value="dark" type="button" aria-pressed="true">Dark</button>
             <button class="theme-btn" id="theme-light-btn" data-theme-value="light" type="button" aria-pressed="false">Light</button>
@@ -52,48 +180,85 @@
         </div>
 
         <div class="topbar-stats">
-          <button class="stat-btn" id="mapped-btn" title="Browse all memorials">
+          <button class="stat-btn" id="mapped-btn" type="button" aria-haspopup="dialog">
             <span class="stat-val" id="mapped-count">&mdash;</span>
             <span class="stat-key">mapped</span>
+            <span class="visually-hidden">memorials — browse all</span>
           </button>
-          <div class="stat-rule"></div>
-          <button class="stat-btn" id="inst-btn" title="Browse institutions">
+          <div class="stat-rule" aria-hidden="true"></div>
+          <button class="stat-btn" id="inst-btn" type="button" aria-haspopup="dialog">
             <span class="stat-val" id="institution-count">&mdash;</span>
             <span class="stat-key">institutions</span>
+            <span class="visually-hidden">— browse institutions</span>
           </button>
           <span class="stat-time" id="fetched-at">Fetching&hellip;</span>
         </div>
       </header>
 
       <!-- ── Workspace ──────────────────────────────────── -->
-      <div class="workspace">
+      <div class="workspace" id="workspace">
 
-        <!-- LEFT: Ledger index (collapsed by default) -->
-        <nav class="ledger is-collapsed" aria-label="Memorial index">
+        <!-- LEFT: Ledger index (collapsed by default on desktop; lives in the search sheet on mobile) -->
+        <nav class="ledger is-collapsed" id="ledger" aria-labelledby="ledger-heading">
           <div class="ledger-cap">
-            <span class="ledger-heading">Index</span>
-            <span class="ledger-count" id="results-note">&hellip;</span>
+            <h2 class="ledger-heading" id="ledger-heading">Index</h2>
+            <span class="ledger-count" id="results-note" role="status">&hellip;</span>
           </div>
-          <div id="results-list" class="ledger-scroll"></div>
+          <ol id="results-list" class="ledger-scroll" tabindex="-1" aria-labelledby="ledger-heading"></ol>
+          <p class="ledger-foot"><a href="/memorials">Text-only list of all memorials</a></p>
         </nav>
 
         <!-- CENTER: Map -->
-        <main class="cartograph">
-          <button class="ledger-toggle" id="ledger-toggle" type="button" title="Toggle memorial index">
-            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2 4h12M2 8h8M2 12h10"/></svg>
+        <main class="cartograph" id="main">
+          <button
+            class="ledger-toggle"
+            id="ledger-toggle"
+            type="button"
+            aria-controls="ledger"
+            aria-expanded="false"
+          >
+            <svg aria-hidden="true" focusable="false" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2 4h12M2 8h8M2 12h10"/></svg>
             <span>Index</span>
           </button>
-          <div id="map" class="map-canvas" aria-label="Interactive map of memorial records"></div>
+
+          <!-- Mobile only: shows the active filter on top of the map -->
+          <div class="filter-chip" id="filter-chip" hidden>
+            <button class="filter-chip-text" id="filter-chip-open" type="button"></button>
+            <button class="filter-chip-clear" id="filter-chip-clear" type="button" aria-label="Clear search filter">&times;</button>
+          </div>
+
+          <p id="map-help" class="visually-hidden">
+            Interactive map. When focused, use the arrow keys to pan and the plus and minus keys to zoom.
+            Every memorial on the map is also listed in the memorial index.
+          </p>
+          <div id="map" class="map-canvas"></div>
         </main>
 
-        <!-- RIGHT: Dossier (hidden by default) -->
-        <aside class="dossier is-hidden" id="dossier">
-          <div class="dossier-handle" id="dossier-handle" title="Drag to resize"></div>
-          <button class="dossier-close-btn" id="dossier-close" type="button" title="Close panel">&times;</button>
+        <!-- RIGHT: Dossier (side panel on desktop, bottom sheet on mobile) -->
+        <aside class="dossier is-hidden" id="dossier" aria-label="Memorial details" inert>
+          <div
+            class="dossier-handle"
+            id="dossier-handle"
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize details panel"
+            aria-controls="dossier"
+            aria-valuemin="280"
+            aria-valuemax="640"
+            aria-valuenow="370"
+            tabindex="0"
+          ></div>
+          <button class="dossier-grabber" id="dossier-grabber" type="button" aria-expanded="false" aria-controls="dossier">
+            <span class="dossier-grabber-bar" aria-hidden="true"></span>
+            <span class="visually-hidden" id="dossier-grabber-label">Expand details</span>
+          </button>
+          <button class="dossier-close-btn" id="dossier-close" type="button" aria-label="Close details">
+            <span aria-hidden="true">&times;</span>
+          </button>
           <div class="dossier-scroll">
             <div id="feature-card" class="record-view">
               <div class="record-empty">
-                <span class="record-empty-glyph">&#9670;</span>
+                <span class="record-empty-glyph" aria-hidden="true">&#9670;</span>
                 <p>Select a memorial to examine its archival record.</p>
               </div>
             </div>
@@ -103,39 +268,76 @@
       </div>
     </div>
 
+    <!-- ── Mobile search sheet (search + index live here on small screens) ── -->
+    <div
+      id="search-sheet"
+      class="search-sheet"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="search-sheet-title"
+      hidden
+    >
+      <div class="search-sheet-head">
+        <h2 class="search-sheet-title" id="search-sheet-title">Search the atlas</h2>
+        <button class="search-sheet-close" id="search-sheet-close" type="button">Done</button>
+      </div>
+      <div class="search-sheet-fields" id="search-sheet-fields"></div>
+      <div class="search-sheet-links">
+        <button class="sheet-link" id="sheet-catalog-btn" type="button" aria-haspopup="dialog">Browse all memorials</button>
+        <button class="sheet-link" id="sheet-inst-btn" type="button" aria-haspopup="dialog">Institutions</button>
+        <a class="sheet-link" href="/memorials">Text index</a>
+      </div>
+      <div class="search-sheet-results" id="search-sheet-results"></div>
+    </div>
+
     <!-- ── Full-page artifact catalog ───────────────────── -->
-    <div id="catalog" class="catalog" role="dialog" aria-label="All memorials" hidden>
+    <div id="catalog" class="catalog" role="dialog" aria-modal="true" aria-labelledby="catalog-title" hidden>
       <header class="catalog-head">
         <div class="catalog-brand">
-          <h2 class="catalog-title">All Mapped Memorials</h2>
-          <span class="catalog-count" id="catalog-count"></span>
+          <h2 class="catalog-title" id="catalog-title">All Mapped Memorials</h2>
+          <span class="catalog-count" id="catalog-count" role="status"></span>
         </div>
-        <label class="catalog-search-wrap">
-          <svg class="search-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="6.5" cy="6.5" r="4.5"/><path d="M10 10l3.5 3.5" stroke-linecap="round"/></svg>
-          <input id="catalog-search" class="catalog-search" type="search" placeholder="Search all memorials&hellip;" autocomplete="off" />
-        </label>
-        <button class="catalog-close" id="catalog-close">&larr; Back to atlas</button>
+        <div class="catalog-search-wrap">
+          <label class="visually-hidden" for="catalog-search">Search all memorials</label>
+          <svg class="search-icon" aria-hidden="true" focusable="false" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="6.5" cy="6.5" r="4.5"/><path d="M10 10l3.5 3.5" stroke-linecap="round"/></svg>
+          <input id="catalog-search" class="catalog-search" type="search" placeholder="Search all memorials&hellip;" autocomplete="off" enterkeyhint="search" />
+        </div>
+        <button class="catalog-close" id="catalog-close" type="button">&larr; Back to atlas</button>
       </header>
-      <div id="catalog-grid" class="catalog-grid"></div>
+      <ul id="catalog-grid" class="catalog-grid" aria-labelledby="catalog-title"></ul>
     </div>
 
     <!-- ── Institutions slide-over ──────────────────────── -->
-    <div id="inst-modal" class="overlay" role="dialog" aria-label="Institutions" hidden>
+    <div id="inst-modal" class="overlay" role="dialog" aria-modal="true" aria-labelledby="inst-title" aria-describedby="inst-sub" hidden>
       <div class="overlay-backdrop" id="inst-backdrop"></div>
       <div class="overlay-panel">
         <div class="overlay-head">
-          <h2 class="overlay-title">Institutions</h2>
-          <p class="overlay-sub">Click to filter the atlas &middot; &nearr; opens Locating&nbsp;Legacies</p>
-          <button class="overlay-close" id="inst-close">&times;</button>
+          <h2 class="overlay-title" id="inst-title">Institutions</h2>
+          <p class="overlay-sub" id="inst-sub">Choose an institution to filter the atlas. The arrow link opens its Locating&nbsp;Legacies site.</p>
+          <button class="overlay-close" id="inst-close" type="button" aria-label="Close institutions">
+            <span aria-hidden="true">&times;</span>
+          </button>
         </div>
         <div class="overlay-search-wrap">
+          <label class="visually-hidden" for="inst-search">Filter institutions</label>
           <input id="inst-search" class="overlay-search" type="search" placeholder="Filter institutions&hellip;" autocomplete="off" />
         </div>
-        <div id="inst-list" class="inst-list"></div>
+        <ul id="inst-list" class="inst-list" aria-labelledby="inst-title"></ul>
       </div>
     </div>
 
-    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+    <!-- Screen-reader announcements -->
+    <div id="sr-status" class="visually-hidden" role="status" aria-live="polite" aria-atomic="true"></div>
+
+    <noscript>
+      <div class="noscript">
+        <p>
+          The interactive map needs JavaScript. You can still browse every memorial in the
+          <a href="/memorials">text index of mapped memorials</a>.
+        </p>
+      </div>
+    </noscript>
+
     <script src="/app.js" type="module"></script>
   </body>
 </html>

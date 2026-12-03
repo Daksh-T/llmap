@@ -1,0 +1,369 @@
+/**
+ * Crawlable, server-rendered pages for search engines (and for anyone
+ * without JavaScript). The atlas itself is a client-rendered map, which
+ * crawlers index poorly; these give every memorial its own indexable URL.
+ *
+ *   /robots.txt          → ?r=robots
+ *   /sitemap.xml         → ?r=sitemap
+ *   /memorials           → ?r=index   (every memorial, grouped by institution)
+ *   /memorials/:id       → ?r=item    (one memorial, with structured data)
+ *
+ * Rewrites live in vercel.json (and dev.ts for local development).
+ */
+
+import { getLegaciesPayload } from "./legacies.ts";
+
+type Rec = Awaited<ReturnType<typeof getLegaciesPayload>>["records"][number];
+
+const SITE_NAME = "Locating Legacies Atlas";
+const DEFAULT_SITE_URL = "https://llmap-iota.vercel.app";
+const CACHE = "public, max-age=300, s-maxage=3600, stale-while-revalidate=604800";
+
+function siteUrl(req: Request) {
+  const configured = process.env.SITE_URL?.trim();
+  if (configured) return configured.replace(/\/+$/, "");
+  const host = req.headers.get("x-forwarded-host") || req.headers.get("host");
+  if (host && !/^(localhost|127\.|\[::1\])/.test(host)) {
+    const proto = req.headers.get("x-forwarded-proto") || "https";
+    return `${proto}://${host}`;
+  }
+  return host ? `http://${host}` : DEFAULT_SITE_URL;
+}
+
+function esc(value: unknown) {
+  return String(value ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+// JSON inside <script> must not be able to close the tag
+function jsonLd(data: unknown) {
+  return JSON.stringify(data).replace(/</g, "\\u003c");
+}
+
+function truncate(text: string, max: number) {
+  if (text.length <= max) return text;
+  const cut = text.slice(0, max - 1);
+  return `${cut.slice(0, Math.max(cut.lastIndexOf(" "), max - 20)).trimEnd()}…`;
+}
+
+function institutionName(spatial: string | null) {
+  return spatial ? spatial.split(";")[0].trim() : null;
+}
+
+function placeOf(rec: Rec) {
+  return rec.place || rec.label || rec.spatial || null;
+}
+
+function html(body: string, status = 200) {
+  return new Response(body, {
+    status,
+    headers: { "content-type": "text/html; charset=utf-8", "Cache-Control": CACHE },
+  });
+}
+
+function layout({
+  title,
+  description,
+  canonical,
+  image,
+  structured,
+  body,
+  noindex = false,
+}: {
+  title: string;
+  description: string;
+  canonical: string;
+  image?: string | null;
+  structured?: unknown;
+  body: string;
+  noindex?: boolean;
+}) {
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="color-scheme" content="dark light" />
+<title>${esc(title)}</title>
+<meta name="description" content="${esc(description)}" />
+<meta name="robots" content="${noindex ? "noindex, follow" : "index, follow, max-image-preview:large"}" />
+<link rel="canonical" href="${esc(canonical)}" />
+<meta property="og:type" content="website" />
+<meta property="og:site_name" content="${SITE_NAME}" />
+<meta property="og:title" content="${esc(title)}" />
+<meta property="og:description" content="${esc(description)}" />
+<meta property="og:url" content="${esc(canonical)}" />
+<meta property="og:image" content="${esc(image || new URL("/og-image.jpg", canonical).toString())}" />
+<meta name="twitter:card" content="${image ? "summary" : "summary_large_image"}" />
+<link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+<link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+<link rel="stylesheet" href="/fonts/fonts.css" />
+<link rel="stylesheet" href="/page.css" />
+${structured ? `<script type="application/ld+json">${jsonLd(structured)}</script>` : ""}
+</head>
+<body>
+<a class="skip-link" href="#content">Skip to content</a>
+<header class="site-head">
+  <a class="site-brand" href="/"><span class="pip" aria-hidden="true"></span>${SITE_NAME}</a>
+  <nav aria-label="Site">
+    <a href="/">Map</a>
+    <a href="/memorials">All memorials</a>
+    <a href="https://locatinglegacies.org/" rel="noopener">Locating Slavery's Legacies</a>
+  </nav>
+</header>
+<main id="content">
+${body}
+</main>
+<footer class="site-foot">
+  <p>Data from the <a href="https://locatinglegacies.org/" rel="noopener">Locating Slavery's Legacies</a> project. Map data &copy; OpenStreetMap contributors.</p>
+</footer>
+</body>
+</html>`;
+}
+
+/* ── robots.txt ─────────────────────────────────────── */
+
+function robots(base: string) {
+  return new Response(
+    [
+      "User-agent: *",
+      "Allow: /",
+      "Disallow: /api/config",
+      "",
+      `Sitemap: ${base}/sitemap.xml`,
+      "",
+    ].join("\n"),
+    { headers: { "content-type": "text/plain; charset=utf-8", "Cache-Control": CACHE } },
+  );
+}
+
+/* ── sitemap.xml ────────────────────────────────────── */
+
+function sitemap(base: string, records: Rec[], lastmod: string) {
+  const day = lastmod.slice(0, 10);
+  const urls = [
+    { loc: `${base}/`, priority: "1.0" },
+    { loc: `${base}/memorials`, priority: "0.8" },
+    ...records.map((r) => ({ loc: `${base}/memorials/${r.id}`, priority: "0.6", image: r.image, title: r.title })),
+  ];
+  const body = `<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">
+${urls
+  .map(
+    (u: any) =>
+      `  <url><loc>${esc(u.loc)}</loc><lastmod>${day}</lastmod><priority>${u.priority}</priority>${
+        u.image ? `<image:image><image:loc>${esc(u.image)}</image:loc></image:image>` : ""
+      }</url>`,
+  )
+  .join("\n")}
+</urlset>
+`;
+  return new Response(body, {
+    headers: { "content-type": "application/xml; charset=utf-8", "Cache-Control": CACHE },
+  });
+}
+
+/* ── /memorials ─────────────────────────────────────── */
+
+function indexPage(base: string, records: Rec[]) {
+  const groups = new Map<string, Rec[]>();
+  for (const r of records) {
+    const key = r.spatial || "Other locations";
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key)!.push(r);
+  }
+  const sorted = [...groups.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+  const canonical = `${base}/memorials`;
+  const description = `Every one of the ${records.length} mapped memorials, markers and sites acknowledging slavery's legacies at ${groups.size} U.S. colleges and universities.`;
+
+  const body = `
+<h1>All mapped memorials</h1>
+<p class="lede">${esc(description)} Explore them on the <a href="/">interactive map</a>.</p>
+<nav class="toc" aria-labelledby="toc-title">
+  <h2 id="toc-title" class="visually-hidden">Institutions</h2>
+  <ul>${sorted
+    .map(([name, list], i) => `<li><a href="#inst-${i}">${esc(institutionName(name) || name)}</a> <span class="count">${list.length}</span></li>`)
+    .join("")}</ul>
+</nav>
+${sorted
+  .map(
+    ([name, list], i) => `
+<section aria-labelledby="inst-${i}">
+  <h2 id="inst-${i}">${esc(name)}</h2>
+  <ul class="memorial-list">
+    ${list
+      .sort((a, b) => a.title.localeCompare(b.title))
+      .map(
+        (r) => `<li>
+      <a href="/memorials/${r.id}">${esc(r.title)}</a>
+      <span class="meta">${esc([r.type, placeOf(r) !== r.spatial ? placeOf(r) : null].filter(Boolean).join(" · "))}</span>
+    </li>`,
+      )
+      .join("")}
+  </ul>
+</section>`,
+  )
+  .join("")}`;
+
+  return html(
+    layout({
+      title: `All mapped memorials — ${SITE_NAME}`,
+      description,
+      canonical,
+      body,
+      structured: {
+        "@context": "https://schema.org",
+        "@type": "CollectionPage",
+        name: "All mapped memorials",
+        url: canonical,
+        description,
+        isPartOf: { "@type": "WebSite", name: SITE_NAME, url: `${base}/` },
+        mainEntity: {
+          "@type": "ItemList",
+          numberOfItems: records.length,
+          itemListElement: records.map((r, i) => ({
+            "@type": "ListItem",
+            position: i + 1,
+            url: `${base}/memorials/${r.id}`,
+            name: r.title,
+          })),
+        },
+      },
+    }),
+  );
+}
+
+/* ── /memorials/:id ─────────────────────────────────── */
+
+function itemPage(base: string, rec: Rec) {
+  const canonical = `${base}/memorials/${rec.id}`;
+  const inst = institutionName(rec.spatial);
+  const place = placeOf(rec);
+  const types = rec.types?.length ? rec.types : rec.type ? [rec.type] : [];
+  const periods = rec.periods?.length ? rec.periods : rec.temporal ? [rec.temporal] : [];
+  const contexts = rec.contexts?.length ? rec.contexts : rec.scope ? [rec.scope] : [];
+  const description = truncate(
+    rec.description ||
+      `${rec.title}${types.length ? ` — ${types.join(", ").toLowerCase()}` : ""}${inst ? ` at ${inst}` : ""}, part of the Locating Slavery's Legacies project.`,
+    158,
+  );
+  const title = `${rec.title}${inst ? ` — ${inst}` : ""} | ${SITE_NAME}`;
+
+  const details = [
+    ["Location", place],
+    ["Institution", rec.spatial !== place ? rec.spatial : null],
+    ["Type", types.join(" · ")],
+    ["Legacies classification", rec.classification],
+    ["Memorial context", contexts.join(" · ")],
+    ["Period", periods.join(" · ")],
+  ].filter(([, v]) => v);
+
+  const body = `
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol><li><a href="/">Map</a></li><li><a href="/memorials">All memorials</a></li><li aria-current="page">${esc(rec.title)}</li></ol>
+</nav>
+<article class="memorial">
+  <h1>${esc(rec.title)}</h1>
+  ${rec.image ? `<figure><img src="${esc(rec.image)}" alt="Photograph: ${esc(rec.title)}" loading="eager" decoding="async" /></figure>` : ""}
+  <p class="desc">${esc(rec.description || "No public description was provided in the source record.")}</p>
+  <dl class="details">
+    ${details.map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join("")}
+    ${rec.people?.length ? `<div><dt>Memorialized</dt><dd><ul>${rec.people.map((p) => `<li>${esc(p)}</li>`).join("")}</ul></dd></div>` : ""}
+  </dl>
+  <p class="actions">
+    <a class="button primary" href="/?id=${rec.id}">View on the map</a>
+    <a class="button" href="${esc(rec.itemUrl)}" rel="noopener">Source record at Locating Legacies</a>
+  </p>
+</article>`;
+
+  const structured = {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "LandmarksOrHistoricalBuildings",
+        "@id": `${canonical}#place`,
+        name: rec.title,
+        url: canonical,
+        description: rec.description || description,
+        ...(rec.image ? { image: rec.image } : {}),
+        geo: { "@type": "GeoCoordinates", latitude: rec.lat, longitude: rec.lng },
+        hasMap: `${base}/?id=${rec.id}`,
+        sameAs: rec.itemUrl,
+        ...(inst
+          ? {
+              containedInPlace: {
+                "@type": "CollegeOrUniversity",
+                name: inst,
+                ...(rec.spatial?.includes(";") ? { address: rec.spatial.split(";")[1].trim() } : {}),
+              },
+            }
+          : {}),
+        ...(rec.people?.length
+          ? { about: rec.people.map((name) => ({ "@type": "Person", name })) }
+          : {}),
+        ...(types.length ? { keywords: types.join(", ") } : {}),
+      },
+      {
+        "@type": "BreadcrumbList",
+        itemListElement: [
+          { "@type": "ListItem", position: 1, name: "Map", item: `${base}/` },
+          { "@type": "ListItem", position: 2, name: "All memorials", item: `${base}/memorials` },
+          { "@type": "ListItem", position: 3, name: rec.title, item: canonical },
+        ],
+      },
+    ],
+  };
+
+  return html(layout({ title, description, canonical, image: rec.image, structured, body }));
+}
+
+function notFound(base: string) {
+  return html(
+    layout({
+      title: `Memorial not found — ${SITE_NAME}`,
+      description: "This memorial could not be found.",
+      canonical: `${base}/memorials`,
+      noindex: true,
+      body: `<h1>Memorial not found</h1><p class="lede">It may have been removed from the source collection. Browse <a href="/memorials">all memorials</a> or return to the <a href="/">map</a>.</p>`,
+    }),
+    404,
+  );
+}
+
+export default {
+  async fetch(req: Request) {
+    const url = new URL(req.url);
+    const route = url.searchParams.get("r");
+    const base = siteUrl(req);
+
+    if (route === "robots") return robots(base);
+
+    let payload;
+    try {
+      payload = await getLegaciesPayload();
+    } catch {
+      return new Response("Memorial data is temporarily unavailable.", {
+        status: 503,
+        headers: { "Retry-After": "120", "Cache-Control": "no-store" },
+      });
+    }
+
+    switch (route) {
+      case "sitemap":
+        return sitemap(base, payload.records, payload.meta.fetchedAt);
+      case "index":
+        return indexPage(base, payload.records);
+      case "item": {
+        const id = Number(url.searchParams.get("id"));
+        const rec = Number.isSafeInteger(id) ? payload.records.find((r) => r.id === id) : undefined;
+        return rec ? itemPage(base, rec) : notFound(base);
+      }
+      default:
+        return new Response("Not found", { status: 404 });
+    }
+  },
+};

@@ -2,60 +2,95 @@
    LOCATING LEGACIES ATLAS
    ───────────────────────────────────────────────────────── */
 
-const map = L.map("map", { zoomControl: false, minZoom: 3, maxZoom: 20, preferCanvas: true })
-  .setView([37.8, -96], 4);
+/* ── Environment ──────────────────────────────────────── */
 
-const basePane = map.createPane("basemap-base");
-basePane.classList.add("map-base-pane");
-basePane.style.zIndex = "200";
+const mq = (query) => window.matchMedia?.(query) ?? { matches: false, addEventListener() {} };
+const mobileMQ = mq("(max-width: 760px)");
+const hoverMQ = mq("(hover: hover) and (pointer: fine)");
+const reducedMotionMQ = mq("(prefers-reduced-motion: reduce)");
 
-const labelsPane = map.createPane("basemap-labels");
-labelsPane.classList.add("map-labels-pane");
-labelsPane.style.zIndex = "240";
+const isMobile = () => mobileMQ.matches;
+const prefersReducedMotion = () => reducedMotionMQ.matches;
 
-L.control.zoom({ position: "topright" }).addTo(map);
+// Apple platforms (iPhone, iPad — including iPadOS reporting as Mac — and macOS)
+const IS_APPLE_DEVICE = (() => {
+  const platform = navigator.userAgentData?.platform || navigator.platform || "";
+  const ua = navigator.userAgent || "";
+  return /Mac|iPhone|iPad|iPod/i.test(platform) || /iPhone|iPad|iPod|Macintosh/i.test(ua);
+})();
 
-const TILE_ATTRIBUTION =
-  '&copy; <a href="https://www.openstreetmap.org/copyright">OSM</a>' +
-  ' &copy; <a href="https://carto.com/attributions">CARTO</a>';
+/* ── Map engine ───────────────────────────────────────
+   Apple devices get Apple Maps (MapKit JS) when a token is configured;
+   everyone else — and any MapKit failure — gets the MapLibre GL engine.
+   Override with ?map=apple or ?map=standard.
+   ───────────────────────────────────────────────────── */
 
-const BASEMAPS = {
-  dark: {
-    base: {
-      url: "https://{s}.basemaps.cartocdn.com/rastertiles/voyager_nolabels/{z}/{x}/{y}{r}.png",
-      options: { attribution: TILE_ATTRIBUTION, subdomains: "abcd", maxZoom: 20, maxNativeZoom: 19, pane: "basemap-base" },
-    },
-    labels: {
-      url: "https://{s}.basemaps.cartocdn.com/rastertiles/voyager_only_labels/{z}/{x}/{y}{r}.png",
-      options: { attribution: "", subdomains: "abcd", maxZoom: 20, maxNativeZoom: 19, pane: "basemap-labels" },
-    },
-  },
-  light: {
-    base: {
-      url: "https://{s}.basemaps.cartocdn.com/light_nolabels/{z}/{x}/{y}{r}.png",
-      options: { attribution: TILE_ATTRIBUTION, subdomains: "abcd", maxZoom: 20, maxNativeZoom: 19, pane: "basemap-base" },
-    },
-    labels: {
-      url: "https://{s}.basemaps.cartocdn.com/light_only_labels/{z}/{x}/{y}{r}.png",
-      options: { attribution: "", subdomains: "abcd", maxZoom: 20, maxNativeZoom: 19, pane: "basemap-labels" },
-    },
-  },
-};
+const mapContainer = document.getElementById("map");
+let engine = null;
 
-let baseLayer = null;
-let labelsLayer = null;
-let cartoApiKey = "";
-let configReady = false;
+const configPromise = fetch("/api/config")
+  .then((res) => (res.ok ? res.json() : {}))
+  .catch(() => ({}));
 
-function withCartoKey(url) {
-  return cartoApiKey ? `${url}?key=${encodeURIComponent(cartoApiKey)}` : url;
+function setMapMoving(moving) {
+  // Hide the grain overlay while the map moves: it blends with every pixel
+  // beneath it, which is costly to recomposite on each frame.
+  clearTimeout(setMapMoving.timer);
+  if (moving) document.body.classList.add("is-map-moving");
+  else setMapMoving.timer = setTimeout(() => document.body.classList.remove("is-map-moving"), 120);
 }
 
-const layerGroup = L.layerGroup().addTo(map);
+async function createEngine() {
+  const config = await Promise.race([configPromise, new Promise((r) => setTimeout(() => r({}), 2500))]);
+  const forced = new URLSearchParams(location.search).get("map");
+  const options = {
+    theme: document.body.dataset.theme || "dark",
+    hoverTooltips: hoverMQ.matches,
+    onMarkerClick: handleMarkerClick,
+    onMoveStart: () => setMapMoving(true),
+    onMoveEnd: () => setMapMoving(false),
+  };
+
+  const wantApple = forced === "apple" || (forced !== "standard" && IS_APPLE_DEVICE);
+  if (wantApple && config.mapkitToken) {
+    try {
+      const { createMapKitEngine } = await import("/js/map-mapkit.js");
+      const mk = await createMapKitEngine(mapContainer, { ...options, token: config.mapkitToken });
+      document.body.classList.add("engine-mapkit");
+      mapContainer.setAttribute("tabindex", "0");
+      mapContainer.setAttribute("role", "region");
+      mapContainer.setAttribute("aria-label", "Map of memorial locations (Apple Maps)");
+      try { localStorage.setItem("llmap-engine", "mapkit"); } catch {}
+      return mk;
+    } catch (err) {
+      console.warn("Apple Maps unavailable, using the standard map:", err);
+      mapContainer.replaceChildren();
+    }
+  }
+  try { localStorage.removeItem("llmap-engine"); } catch {}
+  const { createMapLibreEngine } = await import("/js/map-maplibre.js");
+  document.body.classList.add("engine-maplibre");
+  return createMapLibreEngine(mapContainer, { ...options, cartoApiKey: config.cartoApiKey || "" });
+}
+
+function haversine(a, b) {
+  const R = 6371000;
+  const toRad = (d) => (d * Math.PI) / 180;
+  const dLat = toRad(b.lat - a.lat);
+  const dLng = toRad(b.lng - a.lng);
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(a.lat)) * Math.cos(toRad(b.lat)) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(h));
+}
 
 /* ── State ────────────────────────────────────────────── */
 
-const state = { records: [], filtered: [], selectedId: null, markers: new Map(), markerGroups: [] };
+const state = {
+  records: [],
+  filtered: [],
+  selectedId: null,
+  markerGroups: [],
+  loaded: false,
+};
 
 const THEMES = ["dark", "light"];
 const THEME_STORAGE_KEY = "llmap-theme";
@@ -65,29 +100,48 @@ const THEME_STORAGE_KEY = "llmap-theme";
 const $ = (id) => document.getElementById(id);
 
 const el = {
+  app: $("app"),
+  workspace: $("workspace"),
+  cartograph: $("main"),
   mappedCount: $("mapped-count"),
   institutionCount: $("institution-count"),
   fetchedAt: $("fetched-at"),
   featureCard: $("feature-card"),
   resultsList: $("results-list"),
   resultsNote: $("results-note"),
+  searchFields: $("search-fields"),
   searchInput: $("search-input"),
   typeFilter: $("type-filter"),
+  topbarControls: document.querySelector(".topbar-controls"),
   themeDarkBtn: $("theme-dark-btn"),
   themeLightBtn: $("theme-light-btn"),
+  srStatus: $("sr-status"),
   // Ledger
-  ledger: document.querySelector(".ledger"),
+  ledger: $("ledger"),
   ledgerToggle: $("ledger-toggle"),
+  // Mobile search
+  mobileSearchBtn: $("mobile-search-btn"),
+  mobileSearchLabel: $("mobile-search-label"),
+  mobileSearchBadge: $("mobile-search-badge"),
+  searchSheet: $("search-sheet"),
+  searchSheetFields: $("search-sheet-fields"),
+  searchSheetResults: $("search-sheet-results"),
+  searchSheetClose: $("search-sheet-close"),
+  filterChip: $("filter-chip"),
+  filterChipOpen: $("filter-chip-open"),
+  filterChipClear: $("filter-chip-clear"),
   // Modals
   instModal: $("inst-modal"), instList: $("inst-list"),
   instSearch: $("inst-search"), instClose: $("inst-close"), instBackdrop: $("inst-backdrop"),
   catalog: $("catalog"), catalogGrid: $("catalog-grid"),
   catalogSearch: $("catalog-search"), catalogClose: $("catalog-close"),
   catalogCount: $("catalog-count"),
-  // Resize
+  // Dossier
   dossier: $("dossier"), dossierScroll: document.querySelector(".dossier-scroll"),
   dossierHandle: $("dossier-handle"),
   dossierClose: $("dossier-close"),
+  dossierGrabber: $("dossier-grabber"),
+  dossierGrabberLabel: $("dossier-grabber-label"),
 };
 
 /* ── Type colours ─────────────────────────────────────── */
@@ -111,44 +165,11 @@ function typeColor(t) {
 /* ── Helpers ──────────────────────────────────────────── */
 
 function buildHaystack(r) {
-  return [r.title, r.description, r.place, r.label, r.spatial,
+  if (r._hay) return r._hay;
+  r._hay = [r.title, r.description, r.place, r.label, r.spatial,
     ...(r.types || []), ...(r.contexts || []), ...(r.periods || []), ...(r.people || [])]
     .filter(Boolean).join(" ").toLowerCase();
-}
-
-function scrollToActive(block = "nearest") {
-  const active = el.resultsList.querySelector(".is-active");
-  if (!(active instanceof HTMLElement)) return;
-
-  // Walk up from the active element to find the scroll container
-  let container = active.parentElement;
-  while (container && container !== document.body) {
-    if (container.scrollHeight > container.clientHeight + 2) break;
-    container = container.parentElement;
-  }
-  if (!(container instanceof HTMLElement)) return;
-
-  // Compute the active entry's top relative to the scrolling container.
-  let activeTop = active.offsetTop;
-  let offsetParent = active.offsetParent;
-  while (offsetParent && offsetParent !== container) {
-    activeTop += offsetParent.offsetTop;
-    offsetParent = offsetParent.offsetParent;
-  }
-  const activeBottom = activeTop + active.offsetHeight;
-  const viewTop = container.scrollTop;
-  const viewBottom = viewTop + container.clientHeight;
-
-  let nextScrollTop;
-  if (block === "center") {
-    nextScrollTop = activeTop - (container.clientHeight / 2) + (active.offsetHeight / 2);
-  } else {
-    if (activeTop < viewTop) nextScrollTop = activeTop - 8;
-    else if (activeBottom > viewBottom) nextScrollTop = activeBottom - container.clientHeight + 8;
-    else return;
-  }
-
-  container.scrollTo({ top: Math.max(0, nextScrollTop), behavior: "smooth" });
+  return r._hay;
 }
 
 function esc(v) {
@@ -168,8 +189,22 @@ function safeRecordId(value) {
 
 function isTypingTarget(target) {
   if (!(target instanceof HTMLElement)) return false;
-  return target.isContentEditable || /^(INPUT|TEXTAREA|SELECT|BUTTON)$/.test(target.tagName);
+  return target.isContentEditable || /^(INPUT|TEXTAREA|SELECT|BUTTON|A)$/.test(target.tagName);
 }
+
+const NEW_TAB_NOTE = `<span class="visually-hidden"> (opens in a new tab)</span>`;
+
+let announceTimer = 0;
+function announce(message, delay = 0) {
+  clearTimeout(announceTimer);
+  announceTimer = setTimeout(() => {
+    // Clear first so repeating the same message is still announced
+    el.srStatus.textContent = "";
+    requestAnimationFrame(() => { el.srStatus.textContent = message; });
+  }, delay);
+}
+
+/* ── Theme ────────────────────────────────────────────── */
 
 function readStoredTheme() {
   try {
@@ -194,32 +229,90 @@ function syncThemeButtons(theme) {
   });
 }
 
-function mountBaseLayer(theme) {
-  if (!configReady) return;
-  const config = BASEMAPS[theme] || BASEMAPS.dark;
-  if (baseLayer) map.removeLayer(baseLayer);
-  if (labelsLayer) map.removeLayer(labelsLayer);
-  baseLayer = L.tileLayer(withCartoKey(config.base.url), config.base.options);
-  labelsLayer = L.tileLayer(withCartoKey(config.labels.url), config.labels.options);
-  baseLayer.addTo(map);
-  labelsLayer.addTo(map);
-}
-
 function applyTheme(theme, { persist = true } = {}) {
   if (!THEMES.includes(theme)) return;
   if (persist) writeStoredTheme(theme);
   document.body.dataset.theme = theme;
   document.documentElement.style.colorScheme = theme;
   syncThemeButtons(theme);
-  mountBaseLayer(theme);
+  engine?.setTheme(theme);
 }
 
 function resolveInitialTheme() {
-  const storedTheme = readStoredTheme();
-  if (THEMES.includes(storedTheme)) return storedTheme;
-  const mediaQuery = window.matchMedia?.("(prefers-color-scheme: light)");
-  return mediaQuery?.matches ? "light" : "dark";
+  // Phones have no theme switch, so they always follow the system setting.
+  if (!isMobile()) {
+    const storedTheme = readStoredTheme();
+    if (THEMES.includes(storedTheme)) return storedTheme;
+  }
+  return mq("(prefers-color-scheme: light)").matches ? "light" : "dark";
 }
+
+/* ═══════════════════════════════════════════════════════
+   DIALOGS  (focus trap, inert background, focus return)
+   ═══════════════════════════════════════════════════════ */
+
+const dialogStack = [];
+const BACKGROUND = () => [el.app, el.searchSheet, el.catalog, el.instModal];
+const FOCUSABLE =
+  'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+function syncInert() {
+  const top = dialogStack[dialogStack.length - 1]?.dialog ?? null;
+  for (const node of BACKGROUND()) {
+    if (!node) continue;
+    if (top && node !== top) node.setAttribute("inert", "");
+    else node.removeAttribute("inert");
+  }
+}
+
+function openDialog(dialog, { initialFocus, onClose } = {}) {
+  if (dialogStack.some((d) => d.dialog === dialog)) return;
+  dialogStack.push({ dialog, returnFocus: document.activeElement, onClose });
+  dialog.removeAttribute("hidden");
+  syncInert();
+  requestAnimationFrame(() => (initialFocus || dialog.querySelector(FOCUSABLE))?.focus());
+}
+
+function closeDialog(dialog, { restoreFocus = true } = {}) {
+  const index = dialogStack.findIndex((d) => d.dialog === dialog);
+  if (index < 0) return;
+  const [entry] = dialogStack.splice(index, 1);
+  dialog.setAttribute("hidden", "");
+  syncInert();
+  entry.onClose?.();
+  if (restoreFocus && entry.returnFocus instanceof HTMLElement && entry.returnFocus.isConnected) {
+    entry.returnFocus.focus({ preventScroll: true });
+  }
+}
+
+const isDialogOpen = (dialog) => dialogStack.some((d) => d.dialog === dialog);
+
+document.addEventListener("keydown", (event) => {
+  const top = dialogStack[dialogStack.length - 1];
+  if (!top) return;
+
+  if (event.key === "Escape") {
+    event.preventDefault();
+    closeDialog(top.dialog);
+    return;
+  }
+
+  if (event.key === "Tab") {
+    const items = [...top.dialog.querySelectorAll(FOCUSABLE)].filter(
+      (node) => node.offsetParent !== null || node === document.activeElement,
+    );
+    if (!items.length) return;
+    const first = items[0];
+    const last = items[items.length - 1];
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  }
+});
 
 /* ═══════════════════════════════════════════════════════
    MAP MARKERS  (proximity-grouped stacks with cycling)
@@ -262,35 +355,26 @@ function getMarkerBaseRecord(records) {
   return records.find((rec) => rec.id === state.selectedId) ?? records[0];
 }
 
-function markerIcon(records, active, base) {
-  if (!base) base = getMarkerBaseRecord(records);
+function markerDescriptor(records, gi) {
+  const base = getMarkerBaseRecord(records);
+  const active = records.some((rec) => rec.id === state.selectedId);
   const stackExtra = Math.min(records.length - 1, 8) * 1.5;
   const size = records.length === 1
     ? (active ? 20 : 14)
     : Math.round((active ? 24 : 18) + stackExtra);
-
-  // Each echo uses the actual type color of a different record in the group
-  const others = records.filter((r) => r !== base);
-  const echoes = others.length > 0
-    ? others.slice(0, 3).map((rec, index) =>
-        `<span class="atlas-marker-echo echo-${index + 1}" style="--echo-color:${typeColor(rec.type)}"></span>`,
-      ).join("")
-    : "";
-
-  return L.divIcon({
-    className: "atlas-marker-shell",
-    html: `
-      <div
-        class="atlas-marker${active ? " is-active" : ""}${records.length > 1 ? " is-stack" : ""}"
-        style="--marker-color:${typeColor(base.type)}; --marker-size:${size}px"
-      >
-        ${echoes}
-        <span class="atlas-marker-core"></span>
-      </div>`,
-    iconSize: [size + 20, size + 20],
-    iconAnchor: [(size + 20) / 2, (size + 20) / 2],
-    tooltipAnchor: [0, -(size / 2 + 6)],
-  });
+  return {
+    gi,
+    lat: Number(base.lat),
+    lng: Number(base.lng),
+    color: typeColor(base.type),
+    // Each echo uses the actual type colour of a different record in the stack
+    echoes: records.filter((r) => r !== base).slice(0, 3).map((r) => typeColor(r.type)),
+    count: records.length,
+    active,
+    size,
+    label: records.length > 1 ? `${base.title} and ${records.length - 1} more` : base.title,
+    tooltip: markerTooltip(records),
+  };
 }
 
 function markerTooltip(records) {
@@ -309,77 +393,54 @@ function nextMarkerRecord(records) {
   return records[(currentIndex + 1) % records.length];
 }
 
-function updateMarkerStyles(prevId) {
-  for (const { marker, records } of state.markerGroups) {
-    const hadPrev = prevId != null && records.some((rec) => rec.id === prevId);
-    const hasNew = state.selectedId != null && records.some((rec) => rec.id === state.selectedId);
-    if (!hadPrev && !hasNew) continue;
-    const active = hasNew;
-    marker.setIcon(markerIcon(records, active));
-    marker.setTooltipContent(markerTooltip(records));
-    marker.setZIndexOffset(active ? 1000 : 0);
+function handleMarkerClick(gi) {
+  const records = state.markerGroups[gi];
+  if (!records) return;
+  const next = nextMarkerRecord(records);
+  // Only fly on first click (selecting this group); cycling within it stays put
+  const alreadyHere = records.some((r) => r.id === state.selectedId);
+  selectRecord(next.id, { pan: !alreadyHere });
+}
+
+function renderMarkers() {
+  engine?.setMarkers(state.markerGroups.map(markerDescriptor));
+}
+
+function boundsOf(records) {
+  let south = 90, north = -90, west = 180, east = -180;
+  for (const r of records) {
+    const lat = Number(r.lat), lng = Number(r.lng);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+    south = Math.min(south, lat); north = Math.max(north, lat);
+    west = Math.min(west, lng); east = Math.max(east, lng);
   }
+  return south <= north ? { south, west, north, east } : null;
+}
+
+function fitToRecords(records, { animate = true } = {}) {
+  if (!engine || !records.length) return;
+  const bounds = boundsOf(records);
+  if (!bounds) return;
+  const diagKm = haversine({ lat: bounds.south, lng: bounds.west }, { lat: bounds.north, lng: bounds.east }) / 1000;
+  const maxZoom = diagKm < 5 ? 15 : diagKm < 50 ? 13 : diagKm < 300 ? 10 : 7;
+  engine.fitBounds(bounds, {
+    maxZoom,
+    pad: isMobile() ? 36 : 48,
+    bottomInset: sheetInset(),
+    animate: animate && !prefersReducedMotion(),
+  });
 }
 
 function rebuildMarkers(precomputedGroups, fitView = false) {
-  layerGroup.clearLayers();
-  state.markers.clear();
-  state.markerGroups = [];
-  const bounds = [];
-
-  const groups = precomputedGroups || groupRecordsByProximity(state.filtered);
-
-  groups.forEach((records) => {
-    const base = getMarkerBaseRecord(records);
-    const active = records.some((rec) => rec.id === state.selectedId);
-    const markerLat = Number(base.lat);
-    const markerLng = Number(base.lng);
-    const marker = L.marker([markerLat, markerLng], {
-      icon: markerIcon(records, active, base),
-      keyboard: false,
-    });
-
-    marker.bindTooltip(markerTooltip(records), { sticky: true, direction: "top" });
-    marker.on("click", () => {
-      const next = nextMarkerRecord(records);
-      // Only fly on first click (selecting this group); cycling within it stays put
-      const alreadyHere = records.some((r) => r.id === state.selectedId);
-      selectRecord(next.id, !alreadyHere);
-    });
-    marker.addTo(layerGroup);
-
-    state.markerGroups.push({ marker, records });
-    records.forEach((rec) => {
-      state.markers.set(rec.id, marker);
-      const lat = Number(rec.lat);
-      const lng = Number(rec.lng);
-      if (Number.isFinite(lat) && Number.isFinite(lng)) bounds.push([lat, lng]);
-    });
-  });
-
-  if (fitView && bounds.length) {
-    try {
-      if (bounds.length === 1) {
-        map.setView(bounds[0], 16, { animate: true });
-        return;
-      }
-
-      const lb = L.latLngBounds(bounds.map(([lat, lng]) => L.latLng(lat, lng)));
-      if (!lb.isValid()) return;
-
-      const diagKm = map.distance(lb.getSouthWest(), lb.getNorthEast()) / 1000;
-      const maxZoom = diagKm < 5 ? 16 : diagKm < 50 ? 14 : diagKm < 300 ? 11 : 8;
-      map.fitBounds(lb, { padding: [42, 42], maxZoom });
-    } catch (err) {
-      console.error("Failed to fit map to filtered results", err, bounds);
-    }
-  }
+  state.markerGroups = precomputedGroups || groupRecordsByProximity(state.filtered);
+  renderMarkers();
+  if (fitView) fitToRecords(state.filtered);
 }
 
 function getSelectionZoom(rec) {
   const distances = state.filtered
     .filter((entry) => entry.id !== rec.id)
-    .map((entry) => map.distance([rec.lat, rec.lng], [entry.lat, entry.lng]))
+    .map((entry) => haversine(rec, entry))
     .filter(Number.isFinite)
     .sort((a, b) => a - b);
 
@@ -389,16 +450,16 @@ function getSelectionZoom(rec) {
   const nearby5km = distances.filter((d) => d <= 5000).length;
   const nearby25km = distances.filter((d) => d <= 25000).length;
 
-  if (nearby250m >= 3 || nearest <= 120) return 17;
-  if (nearby1km >= 4 || nearest <= 800) return 16;
-  if (nearby5km >= 5 || nearest <= 3500) return 15;
-  if (nearby25km >= 7 || nearest <= 12000) return 13;
-  return 11;
+  // 512px-tile zoom levels (shared by both map engines)
+  if (nearby250m >= 3 || nearest <= 120) return 16;
+  if (nearby1km >= 4 || nearest <= 800) return 15;
+  if (nearby5km >= 5 || nearest <= 3500) return 14;
+  if (nearby25km >= 7 || nearest <= 12000) return 12;
+  return 10;
 }
 
 /* ═══════════════════════════════════════════════════════
    DOSSIER: RECORD VIEW
-   — flowing metadata, no table, expandable description
    ═══════════════════════════════════════════════════════ */
 
 const DESC_LIMIT = 380;
@@ -407,13 +468,15 @@ const imageDimensions = new Map();
 function measureImageFrame(naturalWidth, naturalHeight, containerWidth) {
   const ratio = naturalWidth / naturalHeight;
   const vh = window.innerHeight || 900;
+  // On phones the card is a bottom sheet — keep the photo from eating it.
+  const scale = isMobile() ? 0.55 : 1;
   const aspect = ratio < 0.85 ? "portrait" : ratio > 1.15 ? "landscape" : "square";
   const maxHeight =
     aspect === "portrait"
-      ? Math.min(450, vh * 0.54)
+      ? Math.min(450, vh * 0.54 * scale)
       : aspect === "landscape"
-        ? Math.min(300, vh * 0.38)
-        : Math.min(360, vh * 0.46);
+        ? Math.min(300, vh * 0.38 * scale)
+        : Math.min(360, vh * 0.46 * scale);
   const naturalHeightAtWidth = containerWidth / ratio;
   return {
     aspect,
@@ -444,7 +507,7 @@ function renderFeature(rec) {
   if (!rec) {
     el.featureCard.innerHTML = `
       <div class="record-empty">
-        <span class="record-empty-glyph">&#9670;</span>
+        <span class="record-empty-glyph" aria-hidden="true">&#9670;</span>
         <p>Select a memorial to examine its archival record.</p>
       </div>`;
     return;
@@ -453,8 +516,8 @@ function renderFeature(rec) {
   const recordId = safeRecordId(rec.id);
   if (recordId == null) {
     el.featureCard.innerHTML = `
-      <div class="record-empty">
-        <span class="record-empty-glyph">&#9888;</span>
+      <div class="record-empty" role="alert">
+        <span class="record-empty-glyph" aria-hidden="true">&#9888;</span>
         <p>This record has an invalid identifier and cannot be displayed safely.</p>
       </div>`;
     return;
@@ -467,20 +530,20 @@ function renderFeature(rec) {
   const periodValues = rec.periods?.length ? rec.periods : (rec.temporal ? [rec.temporal] : []);
   const fullDesc = rec.description || "No public description was provided in the source record.";
   const clipped  = fullDesc.length > DESC_LIMIT;
-  const preview  = clipped ? fullDesc.slice(0, DESC_LIMIT).trimEnd() + "\u2026" : fullDesc;
+  const preview  = clipped ? fullDesc.slice(0, DESC_LIMIT).trimEnd() + "…" : fullDesc;
 
   const cachedDim = rec.image ? imageDimensions.get(rec.image) : null;
   const cachedFrame = cachedDim
     ? measureImageFrame(cachedDim.width, cachedDim.height, el.dossierScroll?.clientWidth || 365)
     : null;
   const img = rec.image
-    ? `<div class="record-img-wrap${cachedFrame ? " is-ready" : ""}"${cachedFrame ? ` data-aspect="${cachedFrame.aspect}"` : ""}><img class="record-img" src="${esc(rec.image)}" alt="${esc(rec.title)}"${cachedDim ? ` width="${cachedDim.width}" height="${cachedDim.height}"` : ""} /></div>`
+    ? `<div class="record-img-wrap${cachedFrame ? " is-ready" : ""}"${cachedFrame ? ` data-aspect="${cachedFrame.aspect}"` : ""}><img class="record-img" src="${esc(rec.image)}" alt="Photograph: ${esc(rec.title)}" decoding="async"${cachedDim ? ` width="${cachedDim.width}" height="${cachedDim.height}"` : ""} /></div>`
     : "";
 
   const typeBadge = typeValues.length
     ? `<div class="record-type-badge">
-         <span class="record-type-dot" style="background:${typeColor(rec.type)}"></span>
-         <span class="record-type-name">${esc(typeValues.join(" · "))}</span>
+         <span class="record-type-dot" style="background:${typeColor(rec.type)}" aria-hidden="true"></span>
+         <span class="record-type-name"><span class="visually-hidden">Type: </span>${esc(typeValues.join(" · "))}</span>
        </div>`
     : "";
 
@@ -492,15 +555,17 @@ function renderFeature(rec) {
     showInstitution ? { l: "Institution", v: esc(rec.spatial) } : null,
   ].filter(Boolean).map(
     ({ l, v }) =>
-      `<div class="detail-field"><span class="detail-label">${l}</span><span class="detail-value">${v}</span></div>`,
+      `<div class="detail-field"><dt class="detail-label">${l}</dt><dd class="detail-value">${v}</dd></div>`,
   ).join("");
 
   const people = rec.people?.length
     ? `<div class="detail-field">
-         <span class="detail-label">Memorialized</span>
-         <div class="detail-people">
-           ${rec.people.map((p) => `<span class="detail-person">${esc(p)}</span>`).join("")}
-         </div>
+         <dt class="detail-label">Memorialized</dt>
+         <dd>
+           <ul class="detail-people">
+             ${rec.people.map((p) => `<li class="detail-person">${esc(p)}</li>`).join("")}
+           </ul>
+         </dd>
        </div>`
     : "";
 
@@ -509,19 +574,21 @@ function renderFeature(rec) {
     <div class="record-body">
       <span class="record-eyebrow">Source Item &middot; #${recordId}</span>
       ${typeBadge}
-      <h2 class="record-title">${esc(rec.title)}</h2>
+      <h2 class="record-title" id="record-title" tabindex="-1">${esc(rec.title)}</h2>
       <p class="record-desc" id="feat-desc">${esc(preview)}</p>
-      ${clipped ? `<button class="record-expand" id="feat-expand">Show full description &rarr;</button>` : ""}
-      <div class="record-divider"></div>
-      <div class="record-details">
+      ${clipped ? `<button class="record-expand" id="feat-expand" type="button" aria-expanded="false" aria-controls="feat-desc">Show full description <span aria-hidden="true">&rarr;</span></button>` : ""}
+      <div class="record-divider" aria-hidden="true"></div>
+      <dl class="record-details">
         ${fields}
         ${people}
-      </div>
+      </dl>
       <div class="record-actions">
-        <a class="record-link primary" href="${esc(rec.itemUrl)}" target="_blank" rel="noreferrer">Open source record</a>
-        <span class="record-id">ID&middot;${recordId}</span>
+        <a class="record-link primary" href="${esc(rec.itemUrl)}" target="_blank" rel="noopener">Open source record${NEW_TAB_NOTE}</a>
+        <a class="record-link subtle" href="/memorials/${recordId}">Permalink</a>
       </div>
     </div>`;
+
+  el.dossier.setAttribute("aria-label", `Memorial details: ${rec.title}`);
 
   // Smoothly adapt image container height and fade image in without jarring text jumps
   const imgWrap = el.featureCard.querySelector(".record-img-wrap");
@@ -537,7 +604,7 @@ function renderFeature(rec) {
       );
       imgWrap.dataset.aspect = aspect;
 
-      if (!animateHeight) {
+      if (!animateHeight || prefersReducedMotion()) {
         imgWrap.classList.add("is-ready", "is-loaded");
         return;
       }
@@ -567,13 +634,7 @@ function renderFeature(rec) {
       revealLoaded(false);
     } else {
       imgEl.addEventListener("load", () => revealLoaded(!cachedFrame), { once: true });
-      imgEl.addEventListener(
-        "error",
-        () => {
-          imgWrap.classList.add("is-error");
-        },
-        { once: true },
-      );
+      imgEl.addEventListener("error", () => imgWrap.classList.add("is-error"), { once: true });
     }
   }
 
@@ -586,75 +647,164 @@ function renderFeature(rec) {
     btn.addEventListener("click", () => {
       open = !open;
       desc.textContent = open ? fullDesc : preview;
-      btn.innerHTML = open ? "Show less &larr;" : "Show full description &rarr;";
+      btn.setAttribute("aria-expanded", String(open));
+      btn.innerHTML = open
+        ? `Show less <span aria-hidden="true">&larr;</span>`
+        : `Show full description <span aria-hidden="true">&rarr;</span>`;
     });
   }
+}
+
+/* ── Dossier visibility (side panel / bottom sheet) ───── */
+
+function setDossierOpen(open) {
+  el.dossier.classList.toggle("is-hidden", !open);
+  el.dossier.toggleAttribute("inert", !open);
+  if (!open) setDossierExpanded(false);
+  document.body.classList.toggle("has-dossier", open);
+}
+
+function setDossierExpanded(expanded) {
+  el.dossier.classList.toggle("is-expanded", expanded);
+  el.dossierGrabber.setAttribute("aria-expanded", String(expanded));
+  el.dossierGrabberLabel.textContent = expanded ? "Collapse details" : "Expand details";
 }
 
 /* ═══════════════════════════════════════════════════════
    LEDGER
    ═══════════════════════════════════════════════════════ */
 
+function setLedgerOpen(open) {
+  el.ledger.classList.toggle("is-collapsed", !open);
+  el.ledgerToggle.setAttribute("aria-expanded", String(open));
+  el.ledgerToggle.setAttribute("aria-label", open ? "Hide memorial index" : "Show memorial index");
+  // A collapsed (zero-width) index must not keep focusable children
+  el.ledger.toggleAttribute("inert", !open && !isMobile());
+}
+
+function ledgerButtons() {
+  return [...el.resultsList.querySelectorAll(".ledger-entry")];
+}
+
+function scrollToActive(block = "nearest") {
+  const active = el.resultsList.querySelector(".is-active");
+  if (!(active instanceof HTMLElement)) return;
+  active.scrollIntoView({ block, behavior: prefersReducedMotion() ? "auto" : "smooth" });
+}
+
 // Full re-render — called only when the filtered data set changes
 function renderResults() {
-  // Only show count when actively filtering (redundant with topbar otherwise)
   const isFiltered = state.filtered.length !== state.records.length;
-  el.resultsNote.textContent = isFiltered ? `${state.filtered.length} results` : "";
+  const count = state.filtered.length;
+  el.resultsNote.textContent = isFiltered
+    ? `${count} result${count === 1 ? "" : "s"}`
+    : `${count} memorials`;
+
+  if (!count) {
+    el.resultsList.innerHTML = `<li class="ledger-empty">No memorials match. Try a different search or type.</li>`;
+    return;
+  }
 
   el.resultsList.innerHTML = state.filtered.map((r, i) => {
     const recordId = safeRecordId(r.id);
     if (recordId == null) return "";
-    const a    = r.id === state.selectedId ? " is-active" : "";
+    const active = r.id === state.selectedId;
     const tags = [r.type, r.spatial].filter(Boolean).slice(0, 2);
     const n    = String(i + 1).padStart(3, "0");
     return `
-      <article class="ledger-entry${a}" data-id="${recordId}" data-idx="${n}">
-        <h3 class="entry-title">${esc(r.title)}</h3>
-        <p class="entry-loc">${esc(r.label || r.place || r.spatial || "—")}</p>
-        <div class="entry-tags">${tags.map((t) => `<span class="entry-tag">${esc(t)}</span>`).join("")}</div>
-      </article>`;
+      <li>
+        <button class="ledger-entry${active ? " is-active" : ""}" type="button" data-id="${recordId}" data-idx="${n}"${active ? ` aria-current="true"` : ""}>
+          <span class="entry-title">${esc(r.title)}</span>
+          <span class="entry-loc">${esc(r.label || r.place || r.spatial || "—")}</span>
+          <span class="entry-tags">${tags.map((t) => `<span class="entry-tag">${esc(t)}</span>`).join("")}</span>
+        </button>
+      </li>`;
   }).join("");
-
-  el.resultsList.querySelectorAll(".ledger-entry").forEach((c) =>
-    c.addEventListener("click", () => selectRecord(Number(c.dataset.id), true)),
-  );
 }
 
 // Lightweight highlight update — toggles classes without rebuilding DOM
 function updateResultsHighlight() {
-  el.resultsList.querySelectorAll(".ledger-entry").forEach((c) => {
-    c.classList.toggle("is-active", Number(c.dataset.id) === state.selectedId);
-  });
+  for (const c of ledgerButtons()) {
+    const active = Number(c.dataset.id) === state.selectedId;
+    c.classList.toggle("is-active", active);
+    if (active) c.setAttribute("aria-current", "true");
+    else c.removeAttribute("aria-current");
+  }
 }
+
+el.resultsList.addEventListener("click", (event) => {
+  const button = event.target.closest?.(".ledger-entry");
+  if (!button) return;
+  const id = Number(button.dataset.id);
+  if (isMobile() && isDialogOpen(el.searchSheet)) {
+    // Picking from the search sheet: close it, then show the card + fly.
+    closeDialog(el.searchSheet, { restoreFocus: false });
+    selectRecord(id, { pan: true, focusDetails: true });
+    return;
+  }
+  selectRecord(id, { pan: true });
+});
+
+// Arrow keys move through the index like a list
+el.resultsList.addEventListener("keydown", (event) => {
+  const keys = ["ArrowDown", "ArrowUp", "Home", "End"];
+  if (!keys.includes(event.key)) return;
+  const buttons = ledgerButtons();
+  const index = buttons.indexOf(document.activeElement);
+  if (index < 0) return;
+  event.preventDefault();
+  const next =
+    event.key === "Home" ? 0
+    : event.key === "End" ? buttons.length - 1
+    : Math.max(0, Math.min(buttons.length - 1, index + (event.key === "ArrowDown" ? 1 : -1)));
+  buttons[next].focus();
+  // On desktop, moving through the list previews each memorial on the map
+  if (!isMobile()) selectRecord(Number(buttons[next].dataset.id), { pan: true, quiet: true });
+});
 
 /* ═══════════════════════════════════════════════════════
    SELECTION + FILTERING
    ═══════════════════════════════════════════════════════ */
 
-function smartFlyTo(rec) {
-  const target = L.latLng(rec.lat, rec.lng);
-  const targetZoom = getSelectionZoom(rec);
-  const currentZoom = map.getZoom();
-  const inView = map.getBounds().contains(target);
+// Height of the map covered by the mobile bottom sheet
+function sheetInset() {
+  if (!isMobile() || el.dossier.classList.contains("is-hidden")) return 0;
+  // Use layout size, not the on-screen rect: the sheet may still be sliding in.
+  const sheetTop = window.innerHeight - el.dossier.offsetHeight;
+  const mapRect = mapContainer.getBoundingClientRect();
+  return Math.max(0, Math.round(Math.min(mapRect.bottom, window.innerHeight) - sheetTop));
+}
 
-  // Already zoomed in and point is visible — gentle pan to center it
-  if (inView && currentZoom >= targetZoom - 1) {
-    map.panTo(target, { animate: true, duration: 0.25 });
+function smartFlyTo(rec) {
+  if (!engine) return;
+  const lat = Number(rec.lat), lng = Number(rec.lng);
+  const targetZoom = getSelectionZoom(rec);
+  const currentZoom = engine.getZoom();
+  const bottomInset = sheetInset();
+
+  if (prefersReducedMotion()) {
+    engine.flyTo({ lat, lng, zoom: Math.max(currentZoom, targetZoom), bottomInset, animate: false });
+    return;
+  }
+
+  // Already zoomed in and point is comfortably visible — gentle pan
+  if (engine.isVisible(lat, lng, { bottomInset }) && currentZoom >= targetZoom - 1) {
+    engine.flyTo({ lat, lng, zoom: currentZoom, bottomInset, mode: "pan" });
     return;
   }
 
   // Nearby: moderate fly
-  const dist = map.distance(map.getCenter(), target);
+  const dist = haversine(engine.getCenter(), { lat, lng });
   if (dist < 8000 && currentZoom >= targetZoom - 3) {
-    map.flyTo(target, Math.max(currentZoom, targetZoom), { duration: 0.4 });
+    engine.flyTo({ lat, lng, zoom: Math.max(currentZoom, targetZoom), bottomInset, mode: "near" });
     return;
   }
 
   // Distant — full fly
-  map.flyTo(target, targetZoom, { duration: 0.6 });
+  engine.flyTo({ lat, lng, zoom: targetZoom, bottomInset, mode: "fly" });
 }
 
-function selectRecord(id, pan = false) {
+function selectRecord(id, { pan = false, focusDetails = false, quiet = false, updateUrl = true } = {}) {
   const normalizedId = id == null ? null : safeRecordId(id);
   const prevId = state.selectedId;
   const rec =
@@ -664,28 +814,50 @@ function selectRecord(id, pan = false) {
   state.selectedId = rec?.id ?? null;
   renderFeature(rec ?? null);
   updateResultsHighlight();
-  updateMarkerStyles(prevId);
+  renderMarkers();
+
   if (rec) {
-    const wasCollapsed = el.ledger.classList.contains("is-collapsed");
-    el.dossier.classList.remove("is-hidden");
-    el.ledger.classList.remove("is-collapsed");
-    if (wasCollapsed) {
-      setTimeout(scrollToActive, 260);
-    } else {
-      scrollToActive();
+    setDossierOpen(true);
+    if (!isMobile()) {
+      const wasCollapsed = el.ledger.classList.contains("is-collapsed");
+      setLedgerOpen(true);
+      if (wasCollapsed) setTimeout(scrollToActive, 260);
+      else scrollToActive();
+    }
+    if (!quiet) announce(`Showing details for ${rec.title}`);
+    if (focusDetails) {
+      requestAnimationFrame(() => $("record-title")?.focus({ preventScroll: true }));
     }
   } else {
-    el.dossier.classList.add("is-hidden");
+    setDossierOpen(false);
   }
+
   if (pan && rec) {
-    smartFlyTo(rec);
+    // Let the bottom sheet lay out first so the offset is right
+    if (isMobile()) requestAnimationFrame(() => smartFlyTo(rec));
+    else smartFlyTo(rec);
   }
+
+  if (updateUrl) syncUrl();
 }
 
-function applyFilters() {
-  const q = el.searchInput.value.trim().toLowerCase();
+function closeDetails() {
+  const id = state.selectedId;
+  selectRecord(null);
+  // Return focus to where the record lives in the index, if visible
+  const entry = el.resultsList.querySelector(`[data-id="${id}"]`);
+  if (entry && entry.offsetParent !== null) entry.focus({ preventScroll: true });
+  else engine?.focus();
+}
+
+function currentQuery() {
+  return el.searchInput.value.trim();
+}
+
+function applyFilters({ fit = true } = {}) {
+  const q = currentQuery().toLowerCase();
   const t = el.typeFilter.value;
-  const fitView = Boolean(q) || t !== "all";
+  const fitView = fit && (Boolean(q) || t !== "all");
   state.filtered = state.records.filter((r) => {
     const hay = buildHaystack(r);
     return (!q || hay.includes(q)) && (t === "all" || (r.types?.length ? r.types.includes(t) : r.type === t));
@@ -698,8 +870,177 @@ function applyFilters() {
 
   rebuildMarkers(groups, fitView);
   renderResults();
-  if (!state.filtered.some((r) => r.id === state.selectedId))
-    selectRecord(null, false);
+  syncFilterUi();
+  if (state.selectedId != null && !state.filtered.some((r) => r.id === state.selectedId))
+    selectRecord(null);
+  else syncUrl();
+
+  if (state.loaded && (q || t !== "all")) {
+    const n = state.filtered.length;
+    announce(`${n} memorial${n === 1 ? "" : "s"} match`, 600);
+  }
+}
+
+// Mobile: reflect the active filter on the search button + map chip
+function syncFilterUi() {
+  const q = currentQuery();
+  const t = el.typeFilter.value;
+  const active = Boolean(q) || t !== "all";
+  const typeLabel = t !== "all" ? t : "";
+  const summary = q ? `“${q}”` : typeLabel;
+
+  el.mobileSearchLabel.textContent = active ? summary : "Search";
+  el.mobileSearchBadge.hidden = !active;
+  el.mobileSearchBadge.textContent = active ? String(state.filtered.length) : "";
+  // Accessible name starts with the visible text (WCAG 2.5.3 Label in Name)
+  el.mobileSearchBtn.setAttribute(
+    "aria-label",
+    active ? `${summary} ${state.filtered.length} — edit search` : "Search memorials",
+  );
+
+  el.filterChip.hidden = !active;
+  if (active) {
+    el.filterChipOpen.innerHTML =
+      `${esc(summary)} · ${state.filtered.length}<span class="visually-hidden"> results — edit search</span>`;
+  }
+}
+
+function clearFilters() {
+  el.searchInput.value = "";
+  el.typeFilter.value = "all";
+  applyFilters({ fit: false });
+}
+
+/* ── URL state (shareable deep links) ─────────────────── */
+
+let urlTimer = 0;
+function syncUrl() {
+  clearTimeout(urlTimer);
+  urlTimer = setTimeout(() => {
+    const params = new URLSearchParams();
+    const engineOverride = new URLSearchParams(location.search).get("map");
+    if (engineOverride) params.set("map", engineOverride);
+    const q = currentQuery();
+    if (q) params.set("q", q);
+    if (el.typeFilter.value !== "all") params.set("type", el.typeFilter.value);
+    if (state.selectedId != null) params.set("id", String(state.selectedId));
+    const search = params.toString();
+    const next = `${location.pathname}${search ? `?${search}` : ""}${location.hash}`;
+    if (next !== `${location.pathname}${location.search}${location.hash}`) {
+      history.replaceState(null, "", next);
+    }
+  }, 250);
+}
+
+function readUrlState() {
+  const params = new URLSearchParams(location.search);
+  return {
+    q: params.get("q")?.slice(0, 200) ?? "",
+    type: params.get("type") ?? "",
+    id: safeRecordId(params.get("id")),
+  };
+}
+
+/* ═══════════════════════════════════════════════════════
+   MOBILE LAYOUT  (search sheet holds the fields + index)
+   ═══════════════════════════════════════════════════════ */
+
+function applyLayout() {
+  if (isMobile()) {
+    el.searchSheetFields.append(el.searchFields);
+    el.searchSheetResults.append(el.ledger);
+    el.ledger.removeAttribute("inert");
+    el.ledger.classList.remove("is-collapsed");
+  } else {
+    if (isDialogOpen(el.searchSheet)) closeDialog(el.searchSheet, { restoreFocus: false });
+    el.topbarControls.prepend(el.searchFields);
+    el.workspace.prepend(el.ledger);
+    setLedgerOpen(state.selectedId != null);
+  }
+  setDossierExpanded(false);
+  requestAnimationFrame(() => engine?.resize());
+}
+
+function openSearchSheet() {
+  el.mobileSearchBtn.setAttribute("aria-expanded", "true");
+  openDialog(el.searchSheet, {
+    initialFocus: el.searchInput,
+    onClose: () => el.mobileSearchBtn.setAttribute("aria-expanded", "false"),
+  });
+  requestAnimationFrame(() => scrollToActive("center"));
+}
+
+el.mobileSearchBtn.addEventListener("click", openSearchSheet);
+el.filterChipOpen.addEventListener("click", openSearchSheet);
+el.filterChipClear.addEventListener("click", () => {
+  clearFilters();
+  announce("Search cleared");
+  el.mobileSearchBtn.focus();
+});
+el.searchSheetClose.addEventListener("click", () => closeDialog(el.searchSheet));
+el.searchInput.addEventListener("keydown", (event) => {
+  // "Search" on the phone keyboard: dismiss the sheet and show the results on the map
+  if (event.key === "Enter" && isMobile()) {
+    event.preventDefault();
+    closeDialog(el.searchSheet);
+  }
+});
+$("sheet-catalog-btn").addEventListener("click", () => {
+  closeDialog(el.searchSheet, { restoreFocus: false });
+  openCatalog(el.mobileSearchBtn);
+});
+$("sheet-inst-btn").addEventListener("click", () => {
+  closeDialog(el.searchSheet, { restoreFocus: false });
+  openInstitutions(el.mobileSearchBtn);
+});
+
+mobileMQ.addEventListener?.("change", () => {
+  applyLayout();
+  applyTheme(resolveInitialTheme(), { persist: false });
+});
+
+/* ── Bottom-sheet gestures (mobile) ───────────────────── */
+
+el.dossierGrabber.addEventListener("click", () => {
+  setDossierExpanded(!el.dossier.classList.contains("is-expanded"));
+});
+
+{
+  let startY = 0;
+  let lastY = 0;
+  let dragging = false;
+  const surface = el.dossierGrabber;
+
+  surface.addEventListener("touchstart", (event) => {
+    if (!isMobile()) return;
+    dragging = true;
+    startY = lastY = event.touches[0].clientY;
+    el.dossier.classList.add("is-dragging");
+  }, { passive: true });
+
+  surface.addEventListener("touchmove", (event) => {
+    if (!dragging) return;
+    lastY = event.touches[0].clientY;
+    const dy = Math.max(0, lastY - startY);
+    el.dossier.style.transform = dy ? `translateY(${dy}px)` : "";
+  }, { passive: true });
+
+  const end = () => {
+    if (!dragging) return;
+    dragging = false;
+    el.dossier.classList.remove("is-dragging");
+    el.dossier.style.transform = "";
+    const dy = lastY - startY;
+    const expanded = el.dossier.classList.contains("is-expanded");
+    if (dy > 70) {
+      if (expanded) setDossierExpanded(false);
+      else closeDetails();
+    } else if (dy < -40 && !expanded) {
+      setDossierExpanded(true);
+    }
+  };
+  surface.addEventListener("touchend", end);
+  surface.addEventListener("touchcancel", end);
 }
 
 /* ═══════════════════════════════════════════════════════
@@ -707,8 +1048,13 @@ function applyFilters() {
    ═══════════════════════════════════════════════════════ */
 
 function renderCatalogCards(list) {
+  el.catalogCount.textContent =
+    list.length === state.records.length
+      ? `${state.records.length} records`
+      : `${list.length} of ${state.records.length} records`;
+
   if (!list.length) {
-    el.catalogGrid.innerHTML = `<p class="catalog-empty">No memorials match your search.</p>`;
+    el.catalogGrid.innerHTML = `<li class="catalog-empty">No memorials match your search.</li>`;
     return;
   }
   el.catalogGrid.innerHTML = list.map((r) => {
@@ -717,71 +1063,59 @@ function renderCatalogCards(list) {
     const siteLabel = r.label || r.place || r.spatial || null;
     const showRecordTitle = siteLabel && siteLabel !== r.title;
     const thumb = r.image
-      ? `<img class="cat-thumb" src="${esc(r.image)}" alt="" loading="lazy" />`
-      : `<div class="cat-placeholder"><div class="cat-ph-dot" style="background:${typeColor(r.type)}"></div></div>`;
+      ? `<img class="cat-thumb" src="${esc(r.image)}" alt="" loading="lazy" decoding="async" />`
+      : `<span class="cat-placeholder" aria-hidden="true"><span class="cat-ph-dot" style="background:${typeColor(r.type)}"></span></span>`;
     return `
-      <div class="cat-card" data-id="${recordId}" tabindex="0">
-        ${thumb}
-        <div class="cat-body">
-          <h3 class="cat-title">${esc(siteLabel || r.title)}</h3>
-          ${showRecordTitle ? `<p class="cat-record">${esc(r.title)}</p>` : ""}
-          <div class="cat-meta">
-            <span class="cat-dot" style="background:${typeColor(r.type)}"></span>
-            <span>${esc(r.type || "Unclassified")}</span>
-          </div>
-          <span class="cat-loc">${esc(r.spatial || siteLabel || "—")}</span>
-        </div>
-      </div>`;
+      <li class="cat-item">
+        <button class="cat-card" type="button" data-id="${recordId}">
+          ${thumb}
+          <span class="cat-body">
+            <span class="cat-title">${esc(siteLabel || r.title)}</span>
+            ${showRecordTitle ? `<span class="cat-record">${esc(r.title)}</span>` : ""}
+            <span class="cat-meta">
+              <span class="cat-dot" style="background:${typeColor(r.type)}" aria-hidden="true"></span>
+              <span>${esc(r.type || "Unclassified")}</span>
+            </span>
+            <span class="cat-loc">${esc(r.spatial || siteLabel || "—")}</span>
+          </span>
+        </button>
+      </li>`;
   }).join("");
-
-  el.catalogGrid.querySelectorAll(".cat-card").forEach((c) => {
-    const openCard = () => {
-      const id = Number(c.dataset.id);
-      closeCatalog();
-      // Clear any active filters so the selected record is visible on the map
-      el.searchInput.value = "";
-      el.typeFilter.value = "all";
-      applyFilters();
-      selectRecord(id, true);
-    };
-    c.addEventListener("click", openCard);
-    c.addEventListener("keydown", (event) => {
-      if (event.key === "Enter" || event.key === " ") {
-        event.preventDefault();
-        openCard();
-      }
-    });
-  });
 }
 
-function openCatalog() {
-  el.catalogCount.textContent = `${state.records.length} records`;
-  el.catalogSearch.value = "";
-  renderCatalogCards(state.records);
-  el.catalog.removeAttribute("hidden");
-  el.catalogSearch.focus();
-}
-
-function closeCatalog() {
-  el.catalog.setAttribute("hidden", "");
-}
-
-el.catalogSearch?.addEventListener("input", () => {
-  const q = el.catalogSearch.value.trim().toLowerCase();
-  if (!q) { renderCatalogCards(state.records); return; }
-  renderCatalogCards(
-    state.records.filter((r) => buildHaystack(r).includes(q)),
-  );
+el.catalogGrid.addEventListener("click", (event) => {
+  const card = event.target.closest?.(".cat-card");
+  if (!card) return;
+  const id = Number(card.dataset.id);
+  closeDialog(el.catalog, { restoreFocus: false });
+  // Clear any active filters so the selected record is visible on the map
+  el.searchInput.value = "";
+  el.typeFilter.value = "all";
+  applyFilters({ fit: false });
+  selectRecord(id, { pan: true, focusDetails: true });
 });
 
-$("mapped-btn")?.addEventListener("click", openCatalog);
-$("catalog-close")?.addEventListener("click", closeCatalog);
+function openCatalog(returnTo) {
+  el.catalogSearch.value = "";
+  renderCatalogCards(state.records);
+  openDialog(el.catalog, { initialFocus: el.catalogSearch });
+  if (returnTo) dialogStack[dialogStack.length - 1].returnFocus = returnTo;
+}
+
+el.catalogSearch.addEventListener("input", () => {
+  const q = el.catalogSearch.value.trim().toLowerCase();
+  renderCatalogCards(q ? state.records.filter((r) => buildHaystack(r).includes(q)) : state.records);
+});
+
+$("mapped-btn").addEventListener("click", () => openCatalog());
+el.catalogClose.addEventListener("click", () => closeDialog(el.catalog));
+
 [el.themeDarkBtn, el.themeLightBtn].forEach((button) =>
   button?.addEventListener("click", () => applyTheme(button.dataset.themeValue)),
 );
 
-window.matchMedia?.("(prefers-color-scheme: light)")?.addEventListener?.("change", (event) => {
-  if (readStoredTheme()) return;
+mq("(prefers-color-scheme: light)").addEventListener?.("change", (event) => {
+  if (readStoredTheme() && !isMobile()) return;
   applyTheme(event.matches ? "light" : "dark", { persist: false });
 });
 
@@ -813,9 +1147,7 @@ const INSTITUTION_URLS = {
 };
 
 function institutionUrl(name) {
-  // Try exact match first (fastest path)
   if (INSTITUTION_URLS[name]) return INSTITUTION_URLS[name];
-  // Fallback: match by institution name before the semicolon
   const shortName = name.split(";")[0].trim().toLowerCase();
   for (const [key, url] of Object.entries(INSTITUTION_URLS)) {
     if (key.split(";")[0].trim().toLowerCase() === shortName) return url;
@@ -823,55 +1155,79 @@ function institutionUrl(name) {
   return "https://locatinglegacies.org/s/hub/page/partners";
 }
 
-function openInstitutions() {
-  const counts = new Map();
-  for (const r of state.records) if (r.spatial) counts.set(r.spatial, (counts.get(r.spatial) || 0) + 1);
-  const all = [...counts.entries()].sort((a, b) => b[1] - a[1]);
+let institutionEntries = [];
 
-  function render(list) {
-    el.instList.innerHTML = list.map(([name, count]) => {
-      const url = institutionUrl(name);
-      return `
-        <div class="inst-row" data-inst="${esc(name)}">
-          <div class="inst-info">
-            <span class="inst-name">${esc(name)}</span>
-            <span class="inst-count">${count} memorial${count !== 1 ? "s" : ""}</span>
-          </div>
-          <a class="inst-ext-link" href="${esc(url)}" target="_blank" rel="noreferrer" onclick="event.stopPropagation()">&nearr;</a>
-        </div>`;
-    }).join("");
-    el.instList.querySelectorAll(".inst-row").forEach((row) =>
-      row.addEventListener("click", () => {
-        el.searchInput.value = row.dataset.inst;
-        applyFilters();
-        closeInstitutions();
-      }),
-    );
+function renderInstitutions(list) {
+  if (!list.length) {
+    el.instList.innerHTML = `<li class="inst-empty">No institutions match.</li>`;
+    return;
   }
-
-  render(all);
-  el.instSearch.value = "";
-  el.instSearch.oninput = () => {
-    const q = el.instSearch.value.trim().toLowerCase();
-    render(q ? all.filter(([n]) => n.toLowerCase().includes(q)) : all);
-  };
-  el.instModal.removeAttribute("hidden");
-  el.instSearch.focus();
+  el.instList.innerHTML = list.map(([name, count]) => {
+    const url = institutionUrl(name);
+    const shortName = name.split(";")[0].trim();
+    return `
+      <li class="inst-row">
+        <button class="inst-filter" type="button" data-inst="${esc(name)}">
+          <span class="inst-name">${esc(name)}</span>
+          <span class="inst-count">${count} memorial${count !== 1 ? "s" : ""}</span>
+        </button>
+        <a class="inst-ext-link" href="${esc(url)}" target="_blank" rel="noopener" aria-label="${esc(shortName)} on Locating Legacies (opens in a new tab)"><span aria-hidden="true">&nearr;</span></a>
+      </li>`;
+  }).join("");
 }
 
-function closeInstitutions() { el.instModal.setAttribute("hidden", ""); }
-
-$("inst-btn")?.addEventListener("click", openInstitutions);
-el.instClose?.addEventListener("click", closeInstitutions);
-el.instBackdrop?.addEventListener("click", closeInstitutions);
-document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape") { closeInstitutions(); closeCatalog(); }
+el.instList.addEventListener("click", (event) => {
+  const button = event.target.closest?.(".inst-filter");
+  if (!button) return;
+  el.searchInput.value = button.dataset.inst;
+  el.typeFilter.value = "all";
+  closeDialog(el.instModal);
+  applyFilters();
 });
 
+function openInstitutions(returnTo) {
+  const counts = new Map();
+  for (const r of state.records) if (r.spatial) counts.set(r.spatial, (counts.get(r.spatial) || 0) + 1);
+  institutionEntries = [...counts.entries()].sort((a, b) => b[1] - a[1]);
+  renderInstitutions(institutionEntries);
+  el.instSearch.value = "";
+  openDialog(el.instModal, { initialFocus: el.instSearch });
+  if (returnTo) dialogStack[dialogStack.length - 1].returnFocus = returnTo;
+}
+
+el.instSearch.addEventListener("input", () => {
+  const q = el.instSearch.value.trim().toLowerCase();
+  renderInstitutions(q ? institutionEntries.filter(([n]) => n.toLowerCase().includes(q)) : institutionEntries);
+});
+
+$("inst-btn").addEventListener("click", () => openInstitutions());
+el.instClose.addEventListener("click", () => closeDialog(el.instModal));
+el.instBackdrop.addEventListener("click", () => closeDialog(el.instModal));
+
+/* ── Global keyboard ─────────────────────────────────── */
+
 document.addEventListener("keydown", (event) => {
+  if (dialogStack.length) return;
+
+  if (event.key === "Escape" && state.selectedId != null) {
+    if (isTypingTarget(event.target) && event.target.tagName === "INPUT") return;
+    event.preventDefault();
+    closeDetails();
+    return;
+  }
+
+  // "/" jumps to search, like many sites
+  if (event.key === "/" && !isTypingTarget(event.target)) {
+    event.preventDefault();
+    if (isMobile()) openSearchSheet();
+    else el.searchInput.focus();
+    return;
+  }
+
   if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
   if (isTypingTarget(event.target)) return;
-  if (!el.catalog.hasAttribute("hidden") || !el.instModal.hasAttribute("hidden")) return;
+  // Arrow keys pan the map when it has focus
+  if (engine && event.target === engine.keyboardTarget) return;
   if (!state.filtered.length) return;
 
   const currentIndex = state.filtered.findIndex((entry) => entry.id === state.selectedId);
@@ -881,33 +1237,59 @@ document.addEventListener("keydown", (event) => {
   if (nextIndex === currentIndex) return;
 
   event.preventDefault();
-  selectRecord(state.filtered[nextIndex].id, true);
+  selectRecord(state.filtered[nextIndex].id, { pan: true });
 });
 
 /* ═══════════════════════════════════════════════════════
-   DOSSIER RESIZE
+   DOSSIER RESIZE  (pointer + keyboard)
    ═══════════════════════════════════════════════════════ */
 
 {
   const d = el.dossier, h = el.dossierHandle;
+  const MIN = 280, MAX = 640;
+  const setWidth = (w) => {
+    const width = Math.round(Math.max(MIN, Math.min(MAX, w)));
+    d.style.width = `${width}px`;
+    h.setAttribute("aria-valuenow", String(width));
+    return width;
+  };
   let dragging = false, sx = 0, sw = 0;
-  h?.addEventListener("mousedown", (e) => {
+
+  h.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
     dragging = true; sx = e.clientX; sw = d.offsetWidth;
+    h.setPointerCapture(e.pointerId);
     h.classList.add("dragging");
     document.body.style.cursor = "ew-resize";
     document.body.style.userSelect = "none";
     e.preventDefault();
   });
-  window.addEventListener("mousemove", (e) => {
+  h.addEventListener("pointermove", (e) => {
     if (!dragging) return;
-    d.style.width = Math.max(280, Math.min(640, sw + (sx - e.clientX))) + "px";
+    setWidth(sw + (sx - e.clientX));
   });
-  window.addEventListener("mouseup", () => {
+  const stop = () => {
     if (!dragging) return;
     dragging = false;
     h.classList.remove("dragging");
     document.body.style.cursor = "";
     document.body.style.userSelect = "";
+    engine?.resize();
+  };
+  h.addEventListener("pointerup", stop);
+  h.addEventListener("pointercancel", stop);
+
+  h.addEventListener("keydown", (e) => {
+    const step = e.shiftKey ? 64 : 16;
+    let width = d.offsetWidth;
+    if (e.key === "ArrowLeft") width += step;
+    else if (e.key === "ArrowRight") width -= step;
+    else if (e.key === "Home") width = MAX;
+    else if (e.key === "End") width = MIN;
+    else return;
+    e.preventDefault();
+    setWidth(width);
+    engine?.resize();
   });
 }
 
@@ -915,72 +1297,156 @@ document.addEventListener("keydown", (event) => {
    BOOT
    ═══════════════════════════════════════════════════════ */
 
-el.searchInput.addEventListener("input", applyFilters);
-el.typeFilter.addEventListener("change", applyFilters);
+{
+  let inputTimer = 0;
+  el.searchInput.addEventListener("input", () => {
+    clearTimeout(inputTimer);
+    inputTimer = setTimeout(() => applyFilters(), 120);
+  });
+}
+el.typeFilter.addEventListener("change", () => applyFilters());
 applyTheme(resolveInitialTheme(), { persist: false });
+setLedgerOpen(false);
+applyLayout();
 
-(async () => {
+const resizeOnWidth = (e) => {
+  if (e.propertyName === "width") engine?.resize();
+};
+el.ledger.addEventListener("transitionend", resizeOnWidth);
+el.dossier.addEventListener("transitionend", resizeOnWidth);
+
+el.ledgerToggle.addEventListener("click", () => {
+  setLedgerOpen(el.ledger.classList.contains("is-collapsed"));
+});
+
+el.dossierClose.addEventListener("click", closeDetails);
+
+/* ── Data ─────────────────────────────────────────────
+   1. /data/legacies.json — static snapshot written at build time, served
+      straight from the CDN (and preloaded by index.html). Instant.
+   2. /api/legacies — live, CDN-cached with long stale-while-revalidate.
+   A snapshot older than SNAPSHOT_MAX_AGE is refreshed in the background.
+   ───────────────────────────────────────────────────── */
+
+const SNAPSHOT_MAX_AGE_MS = 6 * 60 * 60 * 1000;
+
+async function fetchJson(url) {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`${url} → ${res.status}`);
+  const body = await res.json();
+  if (!Array.isArray(body?.records) || !body.meta) throw new Error(`${url} → bad payload`);
+  return body;
+}
+
+async function loadInitialData() {
   try {
-    const res = await fetch("/api/config");
-    if (res.ok) {
-      const data = await res.json();
-      if (typeof data?.cartoApiKey === "string") {
-        cartoApiKey = data.cartoApiKey.trim();
-      }
+    const snapshot = await fetchJson("/data/legacies.json");
+    if (snapshot.records.length) return { payload: snapshot, fromSnapshot: true };
+  } catch {}
+  return { payload: await fetchJson("/api/legacies"), fromSnapshot: false };
+}
+
+function applyMeta(meta) {
+  el.mappedCount.textContent = String(meta.mappedItems);
+  el.institutionCount.textContent = String(meta.institutions);
+  el.fetchedAt.textContent =
+    meta.source === "archive"
+      ? `Archive · ${fmtDate(meta.archiveDate || meta.fetchedAt)}`
+      : `Updated ${fmtDate(meta.fetchedAt)}`;
+}
+
+function applyRecords(records) {
+  state.records = records;
+  const types = [...new Set(records.flatMap((r) => r.types?.length ? r.types : (r.type ? [r.type] : [])))].sort();
+  const current = el.typeFilter.value;
+  el.typeFilter.innerHTML =
+    `<option value="all">All types</option>` +
+    types.map((t) => `<option value="${esc(t)}">${esc(t)}</option>`).join("");
+  el.typeFilter.value = types.includes(current) ? current : "all";
+  return types;
+}
+
+async function refreshInBackground(previous) {
+  try {
+    const live = await fetchJson("/api/legacies");
+    if (JSON.stringify(live.records) === JSON.stringify(previous.records)) {
+      applyMeta(live.meta);
+      return;
+    }
+    const selected = state.selectedId;
+    applyRecords(live.records);
+    applyMeta(live.meta);
+    applyFilters({ fit: false });
+    if (selected != null && state.records.some((r) => r.id === selected)) {
+      selectRecord(selected, { quiet: true, updateUrl: false });
     }
   } catch (err) {
-    console.error("Failed to load map config:", err);
-  } finally {
-    configReady = true;
-    mountBaseLayer(document.body.dataset.theme || resolveInitialTheme());
+    console.warn("Background refresh failed:", err);
   }
-})();
+}
 
-el.ledger?.addEventListener("transitionend", (e) => {
-  if (e.propertyName === "width") map.invalidateSize({ animate: false, pan: false });
-});
-
-el.dossier?.addEventListener("transitionend", (e) => {
-  if (e.propertyName === "width") map.invalidateSize({ animate: false, pan: false });
-});
-
-/* ── Ledger toggle ───────────────────────────────────── */
-el.ledgerToggle?.addEventListener("click", () => {
-  el.ledger.classList.toggle("is-collapsed");
-});
-
-/* ── Dossier close ───────────────────────────────────── */
-el.dossierClose?.addEventListener("click", () => {
-  selectRecord(null, false);
-});
-
-(async () => {
+const dataReady = (async () => {
   try {
-    const res = await fetch("/api/legacies");
-    if (!res.ok) throw new Error("Failed");
-    const { meta, records } = await res.json();
-    state.records = records;
+    const { payload, fromSnapshot } = await loadInitialData();
+    const types = applyRecords(payload.records);
+    applyMeta(payload.meta);
 
-    const types = [...new Set(records.flatMap((r) => r.types?.length ? r.types : (r.type ? [r.type] : [])))].sort();
-    el.typeFilter.innerHTML =
-      `<option value="all">All types</option>` +
-      types.map((t) => `<option value="${esc(t)}">${esc(t)}</option>`).join("");
+    // Restore a shared link: ?q=…&type=…&id=…
+    const initial = readUrlState();
+    if (initial.q) el.searchInput.value = initial.q;
+    if (initial.type && types.includes(initial.type)) el.typeFilter.value = initial.type;
 
-    el.mappedCount.textContent = String(meta.mappedItems);
-    el.institutionCount.textContent = String(meta.institutions);
-    el.fetchedAt.textContent =
-      meta.source === "archive"
-        ? `Archive · ${fmtDate(meta.archiveDate || meta.fetchedAt)}`
-        : `Live · ${fmtDate(meta.fetchedAt)}`;
+    applyFilters({ fit: false });
+    state.loaded = true;
 
-    applyFilters();
+    if (initial.id && state.records.some((r) => r.id === initial.id)) {
+      selectRecord(initial.id, { updateUrl: false });
+    }
+
+    const age = Date.now() - new Date(payload.meta.fetchedAt).getTime();
+    if (fromSnapshot && !(age < SNAPSHOT_MAX_AGE_MS)) {
+      const idle = window.requestIdleCallback || ((fn) => setTimeout(fn, 1500));
+      idle(() => refreshInBackground(payload));
+    }
+    return initial;
   } catch (err) {
     console.error(err);
     el.featureCard.innerHTML = `
-      <div class="record-empty">
-        <span class="record-empty-glyph">&#9888;</span>
-        <p>Live data fetch failed. Check server logs.</p>
+      <div class="record-empty" role="alert">
+        <span class="record-empty-glyph" aria-hidden="true">&#9888;</span>
+        <p>Memorial data could not be loaded. Please try again later, or browse the <a href="/memorials">text index</a>.</p>
       </div>`;
+    setDossierOpen(true);
     el.fetchedAt.textContent = "Unavailable";
+    el.resultsNote.textContent = "Unavailable";
+    return null;
   }
 })();
+
+/* ── Map boot (in parallel with data) ─────────────── */
+
+(async () => {
+  try {
+    engine = await createEngine();
+  } catch (err) {
+    console.error("Map failed to start:", err);
+    mapContainer.innerHTML = `<p class="map-error" role="alert">The map could not be displayed on this device. Every memorial is still available in the index and the <a href="/memorials">text index</a>.</p>`;
+    return;
+  }
+  engine.setTheme(document.body.dataset.theme || "dark");
+
+  const initial = await dataReady;
+  renderMarkers();
+  if (!initial) return;
+
+  const target = state.selectedId != null ? state.records.find((r) => r.id === state.selectedId) : null;
+  if (target) {
+    const zoom = getSelectionZoom(target);
+    engine.flyTo({ lat: Number(target.lat), lng: Number(target.lng), zoom, bottomInset: sheetInset(), animate: false });
+  } else {
+    fitToRecords(state.filtered, { animate: false });
+  }
+})();
+
+// Read-only handle for debugging in the browser console
+Object.defineProperty(window, "__atlas", { value: { get engine() { return engine; }, state } });

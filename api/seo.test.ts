@@ -1,0 +1,88 @@
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { __resetCacheForTests } from "./legacies";
+import seo from "./seo";
+
+const originalFetch = globalThis.fetch;
+
+function upstreamItem(id: number, title: string) {
+  return {
+    "o:id": id,
+    "o:title": title,
+    "o-module-mapping:marker": [
+      { "o-module-mapping:lat": "35.1", "o-module-mapping:lng": "-89.9", "o-module-mapping:label": "Library" },
+    ],
+    "dcterms:description": [{ "@value": "A memorial description." }],
+    "dcterms:type": [{ "@value": "Marker" }],
+    "dcterms:spatial": [{ "@value": "Rhodes College; Memphis, Tennessee" }],
+  };
+}
+
+function mockUpstream(items: unknown[]) {
+  globalThis.fetch = (async () =>
+    new Response(JSON.stringify(items), {
+      status: 200,
+      headers: { "content-type": "application/json", "omeka-s-total-results": String(items.length) },
+    })) as typeof fetch;
+}
+
+const req = (q: string) =>
+  new Request(`https://llmap.example/api/seo?${q}`, { headers: { host: "llmap.example" } });
+
+describe("SEO routes", () => {
+  beforeEach(() => {
+    __resetCacheForTests();
+    delete process.env.SITE_URL;
+    mockUpstream([upstreamItem(7, "Hall <of> Names"), upstreamItem(9, "Second Marker")]);
+  });
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+    __resetCacheForTests();
+  });
+
+  it("serves robots.txt pointing at the sitemap", async () => {
+    const res = await seo.fetch(req("r=robots"));
+    const text = await res.text();
+    expect(text).toContain("Allow: /");
+    expect(text).toContain("Sitemap: https://llmap.example/sitemap.xml");
+  });
+
+  it("lists every memorial in the sitemap", async () => {
+    const res = await seo.fetch(req("r=sitemap"));
+    expect(res.headers.get("content-type")).toContain("application/xml");
+    const xml = await res.text();
+    expect(xml).toContain("<loc>https://llmap.example/</loc>");
+    expect(xml).toContain("<loc>https://llmap.example/memorials/7</loc>");
+    expect(xml).toContain("<loc>https://llmap.example/memorials/9</loc>");
+  });
+
+  it("renders an escaped, indexable memorial page with structured data", async () => {
+    const res = await seo.fetch(req("r=item&id=7"));
+    expect(res.status).toBe(200);
+    const html = await res.text();
+    expect(html).toContain("<h1>Hall &lt;of&gt; Names</h1>");
+    expect(html).not.toContain("<of>");
+    expect(html).toContain('<link rel="canonical" href="https://llmap.example/memorials/7" />');
+    expect(html).toContain('"@type":"LandmarksOrHistoricalBuildings"');
+    expect(html).toContain('href="/?id=7"');
+  });
+
+  it("renders the index grouped by institution", async () => {
+    const html = await (await seo.fetch(req("r=index"))).text();
+    expect(html).toContain("Rhodes College; Memphis, Tennessee");
+    expect(html).toContain('href="/memorials/9"');
+  });
+
+  it("returns a noindex 404 for unknown memorials", async () => {
+    const res = await seo.fetch(req("r=item&id=12345"));
+    expect(res.status).toBe(404);
+    expect(await res.text()).toContain("noindex");
+  });
+
+  it("prefers SITE_URL for canonical links", async () => {
+    process.env.SITE_URL = "https://atlas.example.org/";
+    const text = await (await seo.fetch(req("r=robots"))).text();
+    expect(text).toContain("Sitemap: https://atlas.example.org/sitemap.xml");
+    delete process.env.SITE_URL;
+  });
+});

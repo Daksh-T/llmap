@@ -5,6 +5,7 @@
  * Routes:
  *   /api/config    → api/config.ts handler
  *   /api/legacies  → api/legacies.ts handler
+ *   /robots.txt, /sitemap.xml, /memorials, /memorials/:id → api/seo.ts
  *   /*             → public/ static files
  */
 
@@ -12,6 +13,7 @@ import { readFile, stat } from "node:fs/promises";
 import { join, extname } from "node:path";
 import configHandler from "./api/config.ts";
 import handler from "./api/legacies.ts";
+import seoHandler from "./api/seo.ts";
 
 const PORT = Number(process.argv[2]) || 3001;
 const PUBLIC = join(import.meta.dir, "public");
@@ -26,6 +28,8 @@ const MIME: Record<string, string> = {
   ".svg":  "image/svg+xml",
   ".ico":  "image/x-icon",
   ".woff2":"font/woff2",
+  ".webmanifest": "application/manifest+json",
+  ".txt":  "text/plain; charset=utf-8",
 };
 
 Bun.serve({
@@ -51,6 +55,17 @@ Bun.serve({
           headers: { "content-type": "application/json" },
         });
       }
+    }
+
+    // ── SEO pages (mirrors the rewrites in vercel.json) ─────
+    const seoRoute =
+      path === "/robots.txt" ? "r=robots"
+      : path === "/sitemap.xml" ? "r=sitemap"
+      : path === "/memorials" ? "r=index"
+      : /^\/memorials\/\d+$/.test(path) ? `r=item&id=${path.split("/").pop()}`
+      : null;
+    if (seoRoute) {
+      return seoHandler.fetch(new Request(`${url.origin}/api/seo?${seoRoute}`, { headers: req.headers }));
     }
 
     // ── Static files ───────────────────────────────────────

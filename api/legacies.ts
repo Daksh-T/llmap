@@ -15,6 +15,7 @@ const WAYBACK_MAP_URL = `https://web.archive.org/web/${WAYBACK_TIMESTAMP}id_/htt
 const WAYBACK_ITEM_PREFIX = `https://web.archive.org/web/${WAYBACK_TIMESTAMP}/${SITE_ITEM_URL}`;
 const CACHE_TTL_SECONDS = 60 * 15;
 const CACHE_TTL_MS = CACHE_TTL_SECONDS * 1000;
+const STALE_WHILE_REVALIDATE_SECONDS = 60 * 60 * 24 * 7;
 const MAX_PAGES = 100;
 const PAGE_BATCH_SIZE = 5;
 const UPSTREAM_TIMEOUT_MS = 10_000;
@@ -427,6 +428,9 @@ async function getCachedPayload() {
   return inFlightPayload;
 }
 
+/** Shared by the API route, the SEO pages and the build-time snapshot. */
+export const getLegaciesPayload = getCachedPayload;
+
 export function __resetCacheForTests() {
   cachedPayload = null;
   cacheExpiresAt = 0;
@@ -451,7 +455,9 @@ export default {
 
       return Response.json(payload, {
         headers: {
-          "Cache-Control": `public, s-maxage=${CACHE_TTL_SECONDS}, stale-while-revalidate=${CACHE_TTL_SECONDS}`,
+          // Serve from the CDN for 15 min, then keep serving the stale copy (instantly)
+          // for up to a week while one background request refreshes it.
+          "Cache-Control": `public, max-age=60, s-maxage=${CACHE_TTL_SECONDS}, stale-while-revalidate=${STALE_WHILE_REVALIDATE_SECONDS}`,
         },
       });
     } catch (error) {
