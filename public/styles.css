@@ -857,6 +857,41 @@ body[data-theme="dark"] .map-canvas .maplibregl-ctrl-attrib-button { filter: inv
   .topbar-select { max-width: 140px; }
 }
 
+/* ── Desktop & tablet: panels slide OVER the map ──────────────
+   Animating a panel's width would resize the WebGL map on every frame,
+   which stutters. Instead the map stays full-size, the panels slide in
+   with a transform, and app.js tells the map (and the overlay controls)
+   how much of each side is covered. */
+@media (min-width: 761px) {
+  .workspace { position: relative; }
+  .ledger, .dossier {
+    position: absolute; top: 0; bottom: 0; z-index: 20;
+    will-change: transform;
+    transition: transform 240ms var(--ease), opacity 200ms, visibility 0s;
+  }
+  .ledger { left: 0; box-shadow: 8px 0 24px -18px rgba(0, 0, 0, 0.5); }
+  .dossier { right: 0; box-shadow: -8px 0 24px -18px rgba(0, 0, 0, 0.5); }
+  .ledger.is-collapsed {
+    width: var(--ledger-w); border-right-color: var(--border);
+    transform: translateX(-100%); opacity: 0; visibility: hidden;
+    transition: transform 240ms var(--ease), opacity 200ms, visibility 0s 240ms;
+  }
+  .dossier.is-hidden {
+    width: var(--dossier-w); border-left-color: var(--border);
+    transform: translateX(100%); opacity: 0; visibility: hidden;
+    transition: transform 240ms var(--ease), opacity 200ms, visibility 0s 240ms;
+  }
+  .ledger-toggle {
+    transform: translateX(var(--ledger-offset, 0px));
+    transition: transform 240ms var(--ease), background 130ms, border-color 130ms, color 130ms;
+  }
+  .map-canvas .maplibregl-ctrl-top-right,
+  .map-canvas .maplibregl-ctrl-bottom-right {
+    transform: translateX(calc(-1 * var(--dossier-offset, 0px)));
+    transition: transform 240ms var(--ease);
+  }
+}
+
 /* ══════════════════════════════════════════════════════════
    MOBILE  — map first; everything else tucks away
    ══════════════════════════════════════════════════════════ */

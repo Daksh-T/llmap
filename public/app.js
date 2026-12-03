@@ -635,6 +635,22 @@ function setDossierOpen(open) {
   el.dossier.toggleAttribute("inert", !open);
   if (!open) setDossierExpanded(false);
   document.body.classList.toggle("has-dossier", open);
+  syncPanelInsets();
+}
+
+/*
+ * Desktop panels slide over the map (a transform, which is cheap) instead of
+ * squeezing it, so the map never resizes mid-animation. The map is told how
+ * much of each side is covered, and overlay controls move out of the way.
+ */
+function syncPanelInsets({ duration } = {}) {
+  const desktop = !isMobile();
+  const left = desktop && !el.ledger.classList.contains("is-collapsed") ? el.ledger.offsetWidth : 0;
+  const right = desktop && !el.dossier.classList.contains("is-hidden") ? el.dossier.offsetWidth : 0;
+  el.workspace.style.setProperty("--ledger-offset", `${left}px`);
+  el.workspace.style.setProperty("--dossier-offset", `${right}px`);
+  if (prefersReducedMotion()) duration = 0;
+  engine?.setInsets({ left, right }, duration == null ? undefined : { duration });
 }
 
 function setDossierExpanded(expanded) {
@@ -651,8 +667,9 @@ function setLedgerOpen(open) {
   el.ledger.classList.toggle("is-collapsed", !open);
   el.ledgerToggle.setAttribute("aria-expanded", String(open));
   el.ledgerToggle.setAttribute("aria-label", open ? "Hide memorial index" : "Show memorial index");
-  // A collapsed (zero-width) index must not keep focusable children
+  // A collapsed (off-screen) index must not keep focusable children
   el.ledger.toggleAttribute("inert", !open && !isMobile());
+  syncPanelInsets();
 }
 
 function ledgerButtons() {
@@ -929,7 +946,10 @@ function applyLayout() {
     setLedgerOpen(state.selectedId != null);
   }
   setDossierExpanded(false);
-  requestAnimationFrame(() => engine?.resize());
+  requestAnimationFrame(() => {
+    engine?.resize();
+    syncPanelInsets({ duration: 0 });
+  });
 }
 
 function openSearchSheet() {
@@ -1222,6 +1242,7 @@ document.addEventListener("keydown", (event) => {
     const width = Math.round(Math.max(MIN, Math.min(MAX, w)));
     d.style.width = `${width}px`;
     h.setAttribute("aria-valuenow", String(width));
+    syncPanelInsets({ duration: 0 });
     return width;
   };
   let dragging = false, sx = 0, sw = 0;
@@ -1279,12 +1300,6 @@ el.typeFilter.addEventListener("change", () => applyFilters());
 applyTheme(resolveInitialTheme(), { persist: false });
 setLedgerOpen(false);
 applyLayout();
-
-const resizeOnWidth = (e) => {
-  if (e.propertyName === "width") engine?.resize();
-};
-el.ledger.addEventListener("transitionend", resizeOnWidth);
-el.dossier.addEventListener("transitionend", resizeOnWidth);
 
 el.ledgerToggle.addEventListener("click", () => {
   setLedgerOpen(el.ledger.classList.contains("is-collapsed"));
@@ -1375,7 +1390,10 @@ const dataReady = (async () => {
     }
 
     const age = Date.now() - new Date(payload.meta.fetchedAt).getTime();
-    if (fromSnapshot && !(age < SNAPSHOT_MAX_AGE_MS)) {
+    if (fromSnapshot && payload.meta.source !== "live") {
+      // An archive snapshot lacks descriptions and types: swap in live data right away
+      refreshInBackground(payload);
+    } else if (fromSnapshot && !(age < SNAPSHOT_MAX_AGE_MS)) {
       const idle = window.requestIdleCallback || ((fn) => setTimeout(fn, 1500));
       idle(() => refreshInBackground(payload));
     }
@@ -1405,6 +1423,7 @@ const dataReady = (async () => {
     return;
   }
   engine.setTheme(document.body.dataset.theme || "dark");
+  syncPanelInsets({ duration: 0 });
 
   const initial = await dataReady;
   renderMarkers();

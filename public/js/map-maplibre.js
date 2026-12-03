@@ -53,6 +53,7 @@ const MARKER_THEME = {
 };
 
 const SOURCE = "atlas-markers";
+const easeOutCubic = (t) => 1 - Math.pow(1 - t, 3);
 const HIT_LAYER = "atlas-hit";
 
 export async function createMapLibreEngine(container, options) {
@@ -307,7 +308,16 @@ export async function createMapLibreEngine(container, options) {
 
   await new Promise((resolve) => (map.isStyleLoaded() ? resolve() : map.once("style.load", resolve)));
 
-  const padding = (bottomInset = 0, base = 0) => ({ top: base, right: base, left: base, bottom: base + bottomInset });
+  // Side panels slide over the map rather than resizing it (resizing a WebGL
+  // canvas every frame stutters). `insets` is how much of each side they cover;
+  // every camera move frames its target inside the uncovered area.
+  let insets = { left: 0, right: 0 };
+  let lastBottomInset = 0;
+  let insetFrame = 0;
+  const padding = (bottomInset = 0, base = 0) => {
+    lastBottomInset = bottomInset;
+    return { top: base, right: base + insets.right, left: base + insets.left, bottom: base + bottomInset };
+  };
 
   /* ── Engine interface ──────────────────────────────── */
 
@@ -362,6 +372,22 @@ export async function createMapLibreEngine(container, options) {
       });
     },
 
+    /**
+     * Panels covering the map's sides changed. Glides the view so what was in
+     * the visible middle stays there, in step with the panel's CSS slide. If a
+     * camera move starts in the same tick (selecting a memorial), that move
+     * already frames with the new insets, so it is left alone.
+     */
+    setInsets({ left = 0, right = 0 } = {}, { duration = 240 } = {}) {
+      if (left === insets.left && right === insets.right) return;
+      insets = { left, right };
+      cancelAnimationFrame(insetFrame);
+      insetFrame = requestAnimationFrame(() => {
+        if (map.isMoving()) return;
+        map.easeTo({ padding: padding(lastBottomInset), duration, easing: easeOutCubic });
+      });
+    },
+
     getZoom: () => map.getZoom(),
     getCenter() {
       const c = map.getCenter();
@@ -370,9 +396,10 @@ export async function createMapLibreEngine(container, options) {
 
     isVisible(lat, lng, { bottomInset = 0, margin = 0.12 } = {}) {
       const p = map.project([lng, lat]);
-      const w = container.clientWidth;
+      const w = container.clientWidth - insets.left - insets.right;
       const h = container.clientHeight - bottomInset;
-      return p.x > w * margin && p.x < w * (1 - margin) && p.y > h * margin && p.y < h * (1 - margin);
+      const x = p.x - insets.left;
+      return x > w * margin && x < w * (1 - margin) && p.y > h * margin && p.y < h * (1 - margin);
     },
 
     resize: () => map.resize(),

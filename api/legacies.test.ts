@@ -113,6 +113,25 @@ describe("/api/legacies", () => {
     expect(payload.records[0].itemUrl).toBe("https://locatinglegacies.org/index.php/s/hub/item/99");
   });
 
+  it("retries a single failing page on /index.php/ without dropping the rest", async () => {
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url = new URL(String(input));
+      const page = Number(url.searchParams.get("page"));
+      if (page === 2 && !url.pathname.startsWith("/index.php/")) {
+        return new Response("Bad Gateway", { status: 502 });
+      }
+      const ids = page === 1 ? Array.from({ length: 100 }, (_, i) => i + 1) : [101];
+      return jsonResponse(ids.map(buildUpstreamItem), 101);
+    }) as typeof fetch;
+
+    const response = await handler.fetch(new Request("https://example.com/api/legacies"));
+    const payload = await response.json();
+
+    expect(payload.meta.source).toBe("live");
+    expect(payload.records).toHaveLength(101);
+    expect(response.headers.get("cache-control")).toContain("stale-while-revalidate");
+  });
+
   it("falls back to the Wayback Machine map snapshot when the live API is unavailable", async () => {
     const markers = [
       {
@@ -159,6 +178,7 @@ describe("/api/legacies", () => {
 
     expect(response.status).toBe(200);
     expect(payload.meta.source).toBe("archive");
+    expect(response.headers.get("cache-control")).toBe("public, max-age=0, s-maxage=60");
     expect(payload.meta.mappedItems).toBe(1);
     expect(payload.records).toHaveLength(1);
     expect(payload.records[0]).toMatchObject({

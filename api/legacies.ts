@@ -352,11 +352,36 @@ async function fetchWaybackFallbackData(): Promise<LegaciesPayload> {
   });
 }
 
-async function fetchLiveLegaciesDataFrom(apiRoot: string, siteItemUrl: string): Promise<LegaciesPayload> {
+type LiveSource = (typeof LIVE_SOURCES)[number];
+const PAGE_ATTEMPTS = 2;
+
+/**
+ * One page, from whichever source answers: the clean /api/ URL first, then the
+ * /index.php/api/ form, each tried twice. A hiccup on one page no longer throws
+ * away the pages that already loaded.
+ */
+async function fetchPageFromAnySource(page: number, perPage: number, preferred?: LiveSource) {
+  const order = preferred ? [preferred, ...LIVE_SOURCES.filter((s) => s !== preferred)] : [...LIVE_SOURCES];
+  const failures: string[] = [];
+  for (let attempt = 1; attempt <= PAGE_ATTEMPTS; attempt++) {
+    for (const source of order) {
+      try {
+        return { source, ...(await fetchPage(source.apiRoot, page, perPage)) };
+      } catch (error) {
+        failures.push(`${source.apiRoot} page ${page}: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+  }
+  throw new Error(failures.join("; "));
+}
+
+/** Live data only: throws (naming each failure) instead of using the archive. */
+export async function fetchLiveLegaciesData(): Promise<LegaciesPayload> {
   const perPage = 100;
   const records: UpstreamItem[] = [];
 
-  const firstPage = await fetchPage(apiRoot, 1, perPage);
+  const firstPage = await fetchPageFromAnySource(1, perPage);
+  const source = firstPage.source;
   const totalResults = firstPage.totalResults;
   records.push(...firstPage.items);
 
@@ -365,43 +390,33 @@ async function fetchLiveLegaciesDataFrom(apiRoot: string, siteItemUrl: string): 
     throw new Error(`Upstream page count ${totalPages} exceeds safety limit ${MAX_PAGES}`);
   }
 
-  if (totalPages > 1) {
-    for (let page = 2; page <= totalPages; page += PAGE_BATCH_SIZE) {
-      const batchEnd = Math.min(totalPages, page + PAGE_BATCH_SIZE - 1);
-      const batch = await Promise.all(
-        Array.from({ length: batchEnd - page + 1 }, (_, index) =>
-          fetchPage(apiRoot, page + index, perPage),
-        ),
-      );
-
-      for (const result of batch) {
-        records.push(...result.items);
-      }
-    }
+  for (let page = 2; page <= totalPages; page += PAGE_BATCH_SIZE) {
+    const batchEnd = Math.min(totalPages, page + PAGE_BATCH_SIZE - 1);
+    const batch = await Promise.all(
+      Array.from({ length: batchEnd - page + 1 }, (_, index) =>
+        fetchPageFromAnySource(page + index, perPage, source),
+      ),
+    );
+    for (const result of batch) records.push(...result.items);
   }
 
   const normalized = records
-    .map((item) => normalizeRecord(item, siteItemUrl))
+    .map((item) => normalizeRecord(item, source.siteItemUrl))
     .filter((entry): entry is NonNullable<typeof entry> => Boolean(entry));
 
   return buildPayload(normalized, totalResults, { source: "live" });
 }
 
 async function fetchLegaciesData(): Promise<LegaciesPayload> {
-  let lastError: unknown;
-
-  for (const source of LIVE_SOURCES) {
-    try {
-      return await fetchLiveLegaciesDataFrom(source.apiRoot, source.siteItemUrl);
-    } catch (error) {
-      lastError = error;
-    }
-  }
-
   try {
-    return await fetchWaybackFallbackData();
-  } catch {
-    throw lastError;
+    return await fetchLiveLegaciesData();
+  } catch (liveError) {
+    console.warn(`[legacies] live API unavailable (${liveError instanceof Error ? liveError.message : liveError}); using the archive`);
+    try {
+      return await fetchWaybackFallbackData();
+    } catch {
+      throw liveError;
+    }
   }
 }
 
@@ -418,7 +433,8 @@ async function getCachedPayload() {
   inFlightPayload = fetchLegaciesData()
     .then((payload) => {
       cachedPayload = payload;
-      cacheExpiresAt = Date.now() + CACHE_TTL_MS;
+      // Retry the live API soon if all we have is the archive
+      cacheExpiresAt = Date.now() + (payload.meta.source === "live" ? CACHE_TTL_MS : 60_000);
       return payload;
     })
     .finally(() => {
@@ -452,12 +468,16 @@ export default {
 
     try {
       const payload = await getCachedPayload();
+      const isLive = payload.meta.source === "live";
 
       return Response.json(payload, {
         headers: {
-          // Serve from the CDN for 15 min, then keep serving the stale copy (instantly)
-          // for up to a week while one background request refreshes it.
-          "Cache-Control": `public, max-age=60, s-maxage=${CACHE_TTL_SECONDS}, stale-while-revalidate=${STALE_WHILE_REVALIDATE_SECONDS}`,
+          // Live data: serve from the CDN for 15 min, then keep serving the stale copy
+          // (instantly) for up to a week while one background request refreshes it.
+          // Archive fallback: cache only briefly, so live data replaces it quickly.
+          "Cache-Control": isLive
+            ? `public, max-age=60, s-maxage=${CACHE_TTL_SECONDS}, stale-while-revalidate=${STALE_WHILE_REVALIDATE_SECONDS}`
+            : "public, max-age=0, s-maxage=60",
         },
       });
     } catch (error) {

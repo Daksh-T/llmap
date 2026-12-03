@@ -19,7 +19,7 @@ Run the tests with `bun test`.
 
 ## How it loads fast
 
-- **Data snapshot.** `bun run build` (Vercel's build command) fetches every memorial once and writes `public/data/legacies.json`. The page preloads it from the CDN, so first paint never waits on the upstream Omeka API. If the snapshot is missing the client falls back to `/api/legacies`, and a snapshot older than 6 hours is refreshed quietly in the background.
+- **Data snapshot.** `bun run build` (Vercel's build command) fetches every memorial once and writes `public/data/legacies.json`. The page preloads it from the CDN, so first paint never waits on the upstream Omeka API. Only live data is snapshotted: each page is tried on `/api/items`, then `/index.php/api/items`, twice over, and the build makes three attempts. If the live API still can't be reached the build ships no snapshot (rather than the bare archive copy, which has no descriptions or types) and the client loads from `/api/legacies`. A snapshot older than 6 hours is refreshed quietly in the background. `/api/legacies` falls back to the Wayback Machine copy only as a last resort, and caches it for just a minute so live data replaces it quickly.
 - **`/api/legacies`** is CDN-cached for 15 minutes and then served stale for up to a week while it refreshes in the background, so visitors never trigger a cold upstream crawl.
 - **Same-origin assets.** MapLibre and the fonts are served from this site (no unpkg / Google Fonts round trips) and preloaded in parallel with the data.
 

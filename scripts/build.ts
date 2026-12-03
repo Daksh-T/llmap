@@ -11,9 +11,9 @@
  * Usage: bun scripts/build.ts [--skip-data]
  */
 
-import { copyFile, mkdir, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { getLegaciesPayload } from "../api/legacies.ts";
+import { fetchLiveLegaciesData } from "../api/legacies.ts";
 
 const ROOT = join(import.meta.dir, "..");
 const PUBLIC = join(ROOT, "public");
@@ -57,19 +57,31 @@ async function copyAssets() {
   console.log(`  ✓ vendor + ${FONTS.length} fonts copied`);
 }
 
+// Only live data is snapshotted. The archive fallback has no descriptions or
+// types, so if the live API is down at build time we ship no snapshot and the
+// page loads from /api/legacies instead (which retries live on every request).
 async function snapshotData() {
   const started = Date.now();
-  try {
-    const payload = await getLegaciesPayload();
-    await mkdir(join(PUBLIC, "data"), { recursive: true });
-    await writeFile(join(PUBLIC, "data", "legacies.json"), JSON.stringify(payload));
-    console.log(
-      `  ✓ data snapshot: ${payload.records.length} records (${payload.meta.source}) in ${Date.now() - started}ms`,
-    );
-  } catch (error) {
-    // Never fail the deploy over this: the client falls back to /api/legacies.
-    console.warn(`  ! data snapshot skipped: ${error instanceof Error ? error.message : error}`);
+  const target = join(PUBLIC, "data", "legacies.json");
+  let lastError: unknown;
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      const payload = await fetchLiveLegaciesData();
+      await mkdir(join(PUBLIC, "data"), { recursive: true });
+      await writeFile(target, JSON.stringify(payload));
+      console.log(
+        `  ✓ data snapshot: ${payload.records.length} live records in ${Date.now() - started}ms (attempt ${attempt})`,
+      );
+      return;
+    } catch (error) {
+      lastError = error;
+      console.warn(`  ! live data attempt ${attempt} failed: ${error instanceof Error ? error.message : error}`);
+      if (attempt < 3) await new Promise((r) => setTimeout(r, attempt * 2000));
+    }
   }
+  // Never fail the deploy over this, and never ship a stale or archive snapshot.
+  await rm(target, { force: true });
+  console.warn(`  ! data snapshot skipped; the page will load from /api/legacies (${lastError instanceof Error ? lastError.message : lastError})`);
 }
 
 await copyAssets();
