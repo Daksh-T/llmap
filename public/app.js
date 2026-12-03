@@ -716,7 +716,6 @@ function setDossierExpanded(expanded) {
 function setLedgerOpen(open) {
   el.ledger.classList.toggle("is-collapsed", !open);
   el.ledgerToggle.setAttribute("aria-expanded", String(open));
-  el.ledgerToggle.setAttribute("aria-label", open ? "Hide memorial index" : "Show memorial index");
   // A collapsed (off-screen) index must not keep focusable children
   el.ledger.toggleAttribute("inert", !open && !isMobile());
   syncPanelInsets();

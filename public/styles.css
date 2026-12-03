@@ -378,7 +378,7 @@ ol, ul { list-style: none; }
 .ledger-toggle {
   position: absolute; top: 12px; left: 12px; z-index: 1200;
   display: flex; align-items: center; gap: 7px;
-  padding: 7px 13px 7px 10px;
+  padding: 7px 10px 7px 13px;
   background: var(--surface); border: 1px solid var(--border-mid);
   color: var(--text-soft); font-family: var(--mono); font-size: 10px;
   letter-spacing: 0.1em; text-transform: uppercase;
@@ -386,6 +386,12 @@ ol, ul { list-style: none; }
   transition: background 130ms, border-color 130ms, color 130ms;
 }
 .ledger-toggle svg { width: 14px; height: 14px; flex-shrink: 0; }
+/* Chevron points the way the panel will move: right to pull it out, and
+   turns over to point left (tuck it away) as the panel slides open. */
+.ledger-toggle-chevron { transition: transform 240ms var(--ease); }
+.ledger-toggle[aria-expanded="true"] .ledger-toggle-chevron { transform: rotate(180deg); }
+.ledger-toggle:hover .ledger-toggle-chevron { transform: translateX(2px); }
+.ledger-toggle[aria-expanded="true"]:hover .ledger-toggle-chevron { transform: translateX(-2px) rotate(180deg); }
 .ledger-toggle:hover { background: var(--surface-2); border-color: var(--border-strong); color: var(--text); }
 
 /* Dossier close button */
@@ -862,7 +868,11 @@ body[data-theme="dark"] .map-canvas .maplibregl-ctrl-attrib-button { filter: inv
   .brand-sub { display: none; }
   .topbar-stats { padding: 0 8px; }
   .stat-btn { padding: 6px 8px; }
-  .ledger-toggle span { display: none; }
+  /* Icon only, but the visible-label text stays as the button's name */
+  .ledger-toggle-label {
+    position: absolute; width: 1px; height: 1px; overflow: hidden;
+    clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap;
+  }
   .topbar-select { max-width: 140px; }
 }
 
@@ -893,6 +903,12 @@ body[data-theme="dark"] .map-canvas .maplibregl-ctrl-attrib-button { filter: inv
   .ledger-toggle {
     transform: translateX(var(--ledger-offset, 0px));
     transition: transform 240ms var(--ease), background 130ms, border-color 130ms, color 130ms;
+  }
+  /* Open: the button docks to the panel's edge as a tab */
+  .ledger-toggle[aria-expanded="true"] {
+    transform: translateX(calc(var(--ledger-offset, 0px) - 12px));
+    border-left-color: transparent;
+    box-shadow: 4px 2px 10px -6px rgba(0, 0, 0, 0.35);
   }
   .map-canvas .maplibregl-ctrl-top-right,
   .map-canvas .maplibregl-ctrl-bottom-right {
