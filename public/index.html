@@ -93,26 +93,8 @@
     <link rel="preload" href="/fonts/playfair-display-latin-600-normal.woff2" as="font" type="font/woff2" crossorigin="anonymous" />
     <link rel="preconnect" href="https://basemaps.cartocdn.com" crossorigin />
     <link rel="preconnect" href="https://tiles.basemaps.cartocdn.com" crossorigin />
-    <script>
-      // Start downloading the map engine immediately — unless this Apple device
-      // used Apple Maps last time, in which case MapKit will be loaded instead.
-      (function () {
-        var stored = null;
-        try { stored = localStorage.getItem("llmap-engine"); } catch (e) {}
-        if (stored === "mapkit" && !/[?&]map=standard/.test(location.search)) {
-          var l0 = document.createElement("link");
-          l0.rel = "preconnect"; l0.href = "https://cdn.apple-mapkit.com"; l0.crossOrigin = "";
-          document.head.appendChild(l0);
-          return;
-        }
-        var l1 = document.createElement("link");
-        l1.rel = "preload"; l1.as = "script"; l1.href = "/vendor/maplibre-gl.js";
-        document.head.appendChild(l1);
-        var l2 = document.createElement("link");
-        l2.rel = "stylesheet"; l2.href = "/vendor/maplibre-gl.css";
-        document.head.appendChild(l2);
-      })();
-    </script>
+    <link rel="preload" href="/vendor/maplibre-gl.js" as="script" />
+    <link rel="stylesheet" href="/vendor/maplibre-gl.css" />
     <link rel="stylesheet" href="/fonts/fonts.css" />
     <link rel="stylesheet" href="/styles.css" />
   </head>

@@ -27,17 +27,11 @@ Redeploy (or add a Vercel deploy hook on a schedule) to refresh the snapshot.
 
 ## Maps
 
-- **Default:** MapLibre GL with CARTO vector basemaps. Rendering is GPU-based and markers are GPU circle layers, so zooming and pinching are continuous. If the basemap can't load, a plain background is used and the markers keep working.
-- **Apple Maps:** on Apple devices (iPhone, iPad, Mac) the map is drawn with Apple's MapKit JS when a MapKit token is configured. Any MapKit failure falls back to the default map. Force either engine with `?map=apple` or `?map=standard`.
+MapLibre GL renders the basemap and the memorial markers on the GPU, so zooming and pinching are continuous. Basemaps are free and keyless, tried in order:
 
-To enable Apple Maps, set one of these in the Vercel project's environment variables:
-
-| Variable | Notes |
-| --- | --- |
-| `MAPKIT_TOKEN` | A domain-restricted MapKit JS token from the Apple Developer portal (Certificates, IDs & Profiles → Keys / Maps IDs). |
-| `MAPKIT_TEAM_ID`, `MAPKIT_KEY_ID`, `MAPKIT_PRIVATE_KEY` | Alternatively, a MapKit key (`.p8` contents); `/api/config` then signs short-lived tokens itself. |
-
-`CARTO_API_KEY` (optional) is appended to CARTO basemap requests.
+1. **CARTO** (Voyager for the dark theme, Positron for light) — the atlas's usual look. `CARTO_API_KEY` (optional) is added to CARTO requests.
+2. **OpenFreeMap** (Liberty / Positron) — used automatically if CARTO is unreachable or rate-limited.
+3. A plain background — the markers, index and details keep working even with no basemap.
 
 ## Search engines
 

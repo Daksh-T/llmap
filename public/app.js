@@ -1,3 +1,5 @@
+import { createMapLibreEngine } from "/js/map-maplibre.js";
+
 /* ─────────────────────────────────────────────────────────
    LOCATING LEGACIES ATLAS
    ───────────────────────────────────────────────────────── */
@@ -12,17 +14,9 @@ const reducedMotionMQ = mq("(prefers-reduced-motion: reduce)");
 const isMobile = () => mobileMQ.matches;
 const prefersReducedMotion = () => reducedMotionMQ.matches;
 
-// Apple platforms (iPhone, iPad — including iPadOS reporting as Mac — and macOS)
-const IS_APPLE_DEVICE = (() => {
-  const platform = navigator.userAgentData?.platform || navigator.platform || "";
-  const ua = navigator.userAgent || "";
-  return /Mac|iPhone|iPad|iPod/i.test(platform) || /iPhone|iPad|iPod|Macintosh/i.test(ua);
-})();
-
 /* ── Map engine ───────────────────────────────────────
-   Apple devices get Apple Maps (MapKit JS) when a token is configured;
-   everyone else — and any MapKit failure — gets the MapLibre GL engine.
-   Override with ?map=apple or ?map=standard.
+   MapLibre GL (see js/map-maplibre.js): GPU-rendered vector basemap and
+   markers, with an automatic chain of free basemap providers.
    ───────────────────────────────────────────────────── */
 
 const mapContainer = document.getElementById("map");
@@ -42,35 +36,14 @@ function setMapMoving(moving) {
 
 async function createEngine() {
   const config = await Promise.race([configPromise, new Promise((r) => setTimeout(() => r({}), 2500))]);
-  const forced = new URLSearchParams(location.search).get("map");
-  const options = {
+  return createMapLibreEngine(mapContainer, {
     theme: document.body.dataset.theme || "dark",
     hoverTooltips: hoverMQ.matches,
+    cartoApiKey: config.cartoApiKey || "",
     onMarkerClick: handleMarkerClick,
     onMoveStart: () => setMapMoving(true),
     onMoveEnd: () => setMapMoving(false),
-  };
-
-  const wantApple = forced === "apple" || (forced !== "standard" && IS_APPLE_DEVICE);
-  if (wantApple && config.mapkitToken) {
-    try {
-      const { createMapKitEngine } = await import("/js/map-mapkit.js");
-      const mk = await createMapKitEngine(mapContainer, { ...options, token: config.mapkitToken });
-      document.body.classList.add("engine-mapkit");
-      mapContainer.setAttribute("tabindex", "0");
-      mapContainer.setAttribute("role", "region");
-      mapContainer.setAttribute("aria-label", "Map of memorial locations (Apple Maps)");
-      try { localStorage.setItem("llmap-engine", "mapkit"); } catch {}
-      return mk;
-    } catch (err) {
-      console.warn("Apple Maps unavailable, using the standard map:", err);
-      mapContainer.replaceChildren();
-    }
-  }
-  try { localStorage.removeItem("llmap-engine"); } catch {}
-  const { createMapLibreEngine } = await import("/js/map-maplibre.js");
-  document.body.classList.add("engine-maplibre");
-  return createMapLibreEngine(mapContainer, { ...options, cartoApiKey: config.cartoApiKey || "" });
+  });
 }
 
 function haversine(a, b) {
@@ -918,8 +891,6 @@ function syncUrl() {
   clearTimeout(urlTimer);
   urlTimer = setTimeout(() => {
     const params = new URLSearchParams();
-    const engineOverride = new URLSearchParams(location.search).get("map");
-    if (engineOverride) params.set("map", engineOverride);
     const q = currentQuery();
     if (q) params.set("q", q);
     if (el.typeFilter.value !== "all") params.set("type", el.typeFilter.value);

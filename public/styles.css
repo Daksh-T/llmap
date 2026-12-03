@@ -43,18 +43,6 @@
   --shadow-soft: 0 14px 28px rgba(0, 0, 0, 0.24);
   --shadow-strong: 0 10px 30px rgba(0, 0, 0, 0.44);
   --overlay-backdrop: rgba(8, 10, 8, 0.48);
-  --marker-ring: rgba(251, 247, 232, 0.84);
-  --marker-shadow:
-    0 0 0 1px rgba(12, 15, 12, 0.28),
-    0 10px 18px rgba(7, 10, 8, 0.16),
-    0 0 24px rgba(125, 145, 92, 0.15);
-  --marker-shadow-active:
-    0 0 0 1px rgba(12, 15, 12, 0.34),
-    0 0 0 4px rgba(250, 244, 220, 0.54),
-    0 0 26px rgba(173, 154, 96, 0.24),
-    0 14px 24px rgba(6, 8, 6, 0.18);
-  --marker-active-ring: rgba(250, 244, 220, 0.76);
-  --marker-active-fill: rgba(250, 244, 220, 0.10);
 
   --serif: "Playfair Display", Georgia, serif;
   --sans:  "IBM Plex Sans", system-ui, sans-serif;
@@ -111,16 +99,6 @@ body[data-theme="light"] {
   --shadow-soft: 0 16px 28px rgba(35, 48, 35, 0.08);
   --shadow-strong: 0 10px 30px rgba(35, 48, 35, 0.16);
   --overlay-backdrop: rgba(233, 239, 230, 0.64);
-  --marker-ring: rgba(255, 255, 255, 0.90);
-  --marker-shadow:
-    0 0 0 1px rgba(88, 98, 82, 0.18),
-    0 8px 18px rgba(123, 112, 82, 0.16);
-  --marker-shadow-active:
-    0 0 0 1px rgba(88, 98, 82, 0.22),
-    0 0 0 4px rgba(255, 255, 255, 0.76),
-    0 12px 22px rgba(123, 112, 82, 0.20);
-  --marker-active-ring: rgba(255, 255, 255, 0.78);
-  --marker-active-fill: rgba(255, 255, 255, 0.14);
 }
 
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
@@ -437,9 +415,6 @@ ol, ul { list-style: none; }
 }
 #map:focus-visible { outline: none; }
 
-/* Apple Maps keeps Apple's own look: no tint, no wash */
-body.engine-mapkit .cartograph::before,
-body.engine-mapkit .cartograph::after { background: none; }
 
 .map-error {
   position: absolute; inset: 0; display: grid; place-items: center; padding: 32px;
@@ -465,70 +440,20 @@ body[data-theme="dark"] .map-canvas .maplibregl-ctrl-icon { filter: invert(1) br
 .map-canvas .maplibregl-ctrl-attrib a { color: var(--text-soft); }
 body[data-theme="dark"] .map-canvas .maplibregl-ctrl-attrib-button { filter: invert(1); }
 
-/* DOM markers (used by the Apple Maps engine; MapLibre draws them on the GPU) */
-.atlas-marker-shell {
-  display: grid; place-items: center;
-  background: transparent; border: 0; cursor: pointer;
-}
-.atlas-marker {
-  position: relative;
-  width: var(--marker-size);
-  height: var(--marker-size);
-}
-.atlas-marker::after {
-  content: "";
-  position: absolute;
-  inset: -7px;
-  border-radius: 999px;
-  border: 1px solid transparent;
-  background: transparent;
-}
-.atlas-marker-core,
-.atlas-marker-echo {
-  position: absolute;
-  inset: 0;
-  border-radius: 999px;
-}
-.atlas-marker-core {
-  background: var(--marker-color);
-  border: 2px solid var(--marker-ring);
-  box-shadow: var(--marker-shadow);
-  opacity: 0.96;
-}
-.atlas-marker-echo {
-  background: color-mix(in srgb, var(--echo-color, var(--marker-color)) 74%, var(--map-shell) 26%);
-  border: 1px solid color-mix(in srgb, var(--echo-color, var(--marker-color)) 44%, transparent);
-  opacity: 0.78;
-}
-.atlas-marker.is-stack .echo-1 { transform: translate(-6px, 4px) scale(0.92); }
-.atlas-marker.is-stack .echo-2 { transform: translate(6px, -3px) scale(0.84); }
-.atlas-marker.is-stack .echo-3 { transform: translate(-2px, -7px) scale(0.76); }
-.atlas-marker.is-active::after {
-  border-color: var(--marker-active-ring);
-  background: var(--marker-active-fill);
-}
-.atlas-marker.is-active .atlas-marker-core { box-shadow: var(--marker-shadow-active); }
-
 /* Tooltips */
 .atlas-tooltip.maplibregl-popup { pointer-events: none; z-index: 5; }
-.atlas-tooltip .maplibregl-popup-content,
-.mapkit-tooltip {
+.atlas-tooltip .maplibregl-popup-content {
   background: var(--surface-3); border: 1px solid var(--border-mid);
   border-radius: 0; box-shadow: var(--shadow-strong);
   color: var(--text-soft); font-family: var(--sans);
   font-size: 12px; line-height: 1.45; padding: 8px 12px;
 }
-.atlas-tooltip strong, .mapkit-tooltip strong {
+.atlas-tooltip strong {
   display: block; font-family: var(--serif);
   font-size: 14px; font-weight: 600;
   color: var(--heading); margin-bottom: 2px;
 }
 .atlas-tooltip.maplibregl-popup-anchor-bottom .maplibregl-popup-tip { border-top-color: var(--border-mid); }
-.mapkit-tooltip {
-  position: absolute; z-index: 400; max-width: 280px; pointer-events: none;
-  transform: translate(-50%, calc(-100% - 8px));
-}
-.mapkit-tooltip[hidden] { display: none; }
 
 /* ══════════════════════════════════════════════════════════
    DOSSIER  (record-only, resizable)

@@ -9,13 +9,21 @@
 
 import { loadScript, loadStyle, withTimeout } from "./load.js";
 
+// Free basemaps, tried in order. CARTO matches the atlas's look; OpenFreeMap
+// (no key, no usage limits) takes over if CARTO is down or rate-limited.
+// The dark theme darkens a light, colourful style with a CSS filter.
 const STYLES = {
-  dark: "https://basemaps.cartocdn.com/gl/voyager-gl-style/style.json",
-  light: "https://basemaps.cartocdn.com/gl/positron-gl-style/style.json",
+  dark: [
+    "https://basemaps.cartocdn.com/gl/voyager-gl-style/style.json",
+    "https://tiles.openfreemap.org/styles/liberty",
+  ],
+  light: [
+    "https://basemaps.cartocdn.com/gl/positron-gl-style/style.json",
+    "https://tiles.openfreemap.org/styles/positron",
+  ],
 };
 
-// If the basemap can't load (CDN down, blocked network), fall back to a
-// plain background so the memorials themselves still show and work.
+// Last resort: a plain background so the memorials still show and work.
 const FALLBACK_STYLE = (theme) => ({
   version: 8,
   sources: {},
@@ -56,11 +64,32 @@ export async function createMapLibreEngine(container, options) {
 
   let theme = initialTheme;
   let markerData = { type: "FeatureCollection", features: [] };
-  let usingFallbackStyle = false;
+  const styleCache = new Map();
+
+  async function resolveStyle(t) {
+    if (styleCache.has(t)) return styleCache.get(t);
+    for (const url of STYLES[t] || STYLES.dark) {
+      try {
+        const u = new URL(url);
+        if (cartoApiKey && u.hostname.endsWith("cartocdn.com")) u.searchParams.set("key", cartoApiKey);
+        const res = await withTimeout(fetch(u), 5000, "timed out");
+        if (!res.ok) throw new Error(String(res.status));
+        const style = await res.json();
+        if (!Array.isArray(style?.layers)) throw new Error("not a style");
+        styleCache.set(t, style);
+        return style;
+      } catch (err) {
+        console.warn(`[map] basemap ${url} unavailable (${err.message}); trying the next one`);
+      }
+    }
+    const fallback = FALLBACK_STYLE(t);
+    styleCache.set(t, fallback);
+    return fallback;
+  }
 
   const map = new maplibregl.Map({
     container,
-    style: STYLES[theme] || STYLES.dark,
+    style: await resolveStyle(theme),
     center: [-88, 35.5],
     zoom: 3.4,
     minZoom: 2,
@@ -263,17 +292,9 @@ export async function createMapLibreEngine(container, options) {
     hoveredGi = null;
   });
 
-  /* ── Wait for the basemap (with fallback) ──────────── */
+  /* ── Wait for the basemap ───────────────────────────── */
 
-  await withTimeout(
-    new Promise((resolve) => (map.isStyleLoaded() ? resolve() : map.once("style.load", resolve))),
-    8000,
-    "Basemap style timed out",
-  ).catch((err) => {
-    console.warn("[map] using fallback basemap:", err.message);
-    usingFallbackStyle = true;
-    map.setStyle(FALLBACK_STYLE(theme));
-  });
+  await new Promise((resolve) => (map.isStyleLoaded() ? resolve() : map.once("style.load", resolve)));
 
   const padding = (bottomInset = 0, base = 0) => ({ top: base, right: base, left: base, bottom: base + bottomInset });
 
@@ -285,7 +306,9 @@ export async function createMapLibreEngine(container, options) {
     setTheme(next) {
       if (next === theme) return;
       theme = next;
-      map.setStyle(usingFallbackStyle ? FALLBACK_STYLE(theme) : STYLES[theme] || STYLES.dark);
+      resolveStyle(next).then((style) => {
+        if (theme === next) map.setStyle(style);
+      });
     },
 
     setMarkers(descriptors) {
