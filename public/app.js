@@ -545,7 +545,7 @@ function renderFeature(rec) {
   el.featureCard.innerHTML = `
     ${img}
     <div class="record-body">
-      <span class="record-eyebrow">Source Item &middot; #${recordId}</span>
+      <span class="record-eyebrow">#${recordId}</span>
       ${typeBadge}
       <h2 class="record-title" id="record-title" tabindex="-1">${esc(rec.title)}</h2>
       <p class="record-desc" id="feat-desc">${esc(preview)}</p>

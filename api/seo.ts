@@ -11,7 +11,7 @@
  * Rewrites live in vercel.json (and dev.ts for local development).
  */
 
-import { getLegaciesPayload } from "./legacies.ts";
+import { getLegaciesPayload } from "./legacies";
 
 type Rec = Awaited<ReturnType<typeof getLegaciesPayload>>["records"][number];
 
