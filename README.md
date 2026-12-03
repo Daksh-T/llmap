@@ -27,10 +27,10 @@ Redeploy (or add a Vercel deploy hook on a schedule) to refresh the snapshot.
 
 ## Maps
 
-MapLibre GL renders the basemap and the memorial markers on the GPU, so zooming and pinching are continuous. Basemaps are free and keyless, tried in order:
+MapLibre GL renders the basemap and the memorial markers on the GPU, so zooming and pinching are continuous. Basemaps are tried in order:
 
-1. **CARTO** (Voyager for the dark theme, Positron for light) — the atlas's usual look. `CARTO_API_KEY` (optional) is added to CARTO requests.
-2. **OpenFreeMap** (Liberty / Positron) — used automatically if CARTO is unreachable or rate-limited.
+1. **Dark theme: Stadia Maps Alidade Smooth Dark. Light theme: OpenFreeMap Liberty.** Stadia authorises requests by domain (`llmap-iota.vercel.app` is registered in the Stadia dashboard; `localhost` works without setup), so no API key ships to the browser. Add any new production domain there too. OpenFreeMap needs no key.
+2. **CARTO** (Voyager darkened with a CSS filter for dark, Positron for light) — used automatically if the first choice is unreachable, e.g. on preview deployments whose domain Stadia doesn't know. `CARTO_API_KEY` (optional) is added to CARTO requests.
 3. A plain background — the markers, index and details keep working even with no basemap.
 
 ## Search engines

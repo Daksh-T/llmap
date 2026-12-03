@@ -9,17 +9,20 @@
 
 import { loadScript, loadStyle, withTimeout } from "./load.js";
 
-// Free basemaps, tried in order. CARTO matches the atlas's look; OpenFreeMap
-// (no key, no usage limits) takes over if CARTO is down or rate-limited.
-// The dark theme darkens a light, colourful style with a CSS filter.
+// Basemaps, tried in order. Dark: Stadia Alidade Smooth Dark (authorised by
+// domain, so no key ships to the browser; localhost works too). Light:
+// OpenFreeMap Liberty (no key, no limits). CARTO is the fallback for both;
+// its light Voyager style is darkened with a CSS filter for the dark theme.
+// `filter: false` means the style is shown as designed, with no CSS filter.
 const STYLES = {
   dark: [
-    "https://basemaps.cartocdn.com/gl/voyager-gl-style/style.json",
-    "https://tiles.openfreemap.org/styles/liberty",
+    { url: "https://tiles.stadiamaps.com/styles/alidade_smooth_dark.json", filter: false },
+    { url: "https://basemaps.cartocdn.com/gl/voyager-gl-style/style.json", filter: true },
+    { url: "https://tiles.openfreemap.org/styles/liberty", filter: true },
   ],
   light: [
-    "https://basemaps.cartocdn.com/gl/positron-gl-style/style.json",
-    "https://tiles.openfreemap.org/styles/positron",
+    { url: "https://tiles.openfreemap.org/styles/liberty", filter: false },
+    { url: "https://basemaps.cartocdn.com/gl/positron-gl-style/style.json", filter: true },
   ],
 };
 
@@ -68,7 +71,7 @@ export async function createMapLibreEngine(container, options) {
 
   async function resolveStyle(t) {
     if (styleCache.has(t)) return styleCache.get(t);
-    for (const url of STYLES[t] || STYLES.dark) {
+    for (const { url, filter } of STYLES[t] || STYLES.dark) {
       try {
         const u = new URL(url);
         if (cartoApiKey && u.hostname.endsWith("cartocdn.com")) u.searchParams.set("key", cartoApiKey);
@@ -76,20 +79,28 @@ export async function createMapLibreEngine(container, options) {
         if (!res.ok) throw new Error(String(res.status));
         const style = await res.json();
         if (!Array.isArray(style?.layers)) throw new Error("not a style");
-        styleCache.set(t, style);
-        return style;
+        const entry = { style, filter };
+        styleCache.set(t, entry);
+        return entry;
       } catch (err) {
         console.warn(`[map] basemap ${url} unavailable (${err.message}); trying the next one`);
       }
     }
-    const fallback = FALLBACK_STYLE(t);
+    const fallback = { style: FALLBACK_STYLE(t), filter: false };
     styleCache.set(t, fallback);
     return fallback;
   }
 
+  // Styles that are already themed render unfiltered; see .map-canvas in styles.css
+  const applyBasemap = ({ filter }) => {
+    container.dataset.basemapFilter = filter ? "on" : "off";
+  };
+  const initial = await resolveStyle(theme);
+  applyBasemap(initial);
+
   const map = new maplibregl.Map({
     container,
-    style: await resolveStyle(theme),
+    style: initial.style,
     center: [-88, 35.5],
     zoom: 3.4,
     minZoom: 2,
@@ -306,8 +317,10 @@ export async function createMapLibreEngine(container, options) {
     setTheme(next) {
       if (next === theme) return;
       theme = next;
-      resolveStyle(next).then((style) => {
-        if (theme === next) map.setStyle(style);
+      resolveStyle(next).then((entry) => {
+        if (theme !== next) return;
+        applyBasemap(entry);
+        map.setStyle(entry.style);
       });
     },
 

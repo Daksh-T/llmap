@@ -408,6 +408,7 @@ ol, ul { list-style: none; }
 .map-canvas { position: absolute; inset: 0; }
 
 .map-canvas .maplibregl-canvas { filter: var(--map-base-filter); }
+.map-canvas[data-basemap-filter="off"] .maplibregl-canvas { filter: none; }
 .map-canvas .maplibregl-canvas:focus-visible { outline: none; }
 .cartograph:has(.maplibregl-canvas:focus-visible)::after,
 .cartograph:has(#map:focus-visible)::after {
