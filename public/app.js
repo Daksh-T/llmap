@@ -42,7 +42,10 @@ async function createEngine() {
     cartoApiKey: config.cartoApiKey || "",
     onMarkerClick: handleMarkerClick,
     onMoveStart: () => setMapMoving(true),
-    onMoveEnd: () => setMapMoving(false),
+    onMoveEnd: () => {
+      setMapMoving(false);
+      if (recheckAfterMove) keepSelectedClearOfSheet();
+    },
   });
 }
 
@@ -324,6 +327,29 @@ function groupRecordsByProximity(records) {
   return groups;
 }
 
+/*
+ * A stack sits at one fixed point (the mean of its members), whichever
+ * memorial in it is selected. Drawing it at the selected record's own
+ * coordinates made the marker hop a few metres on every tap.
+ */
+const _stackPos = new WeakMap();
+function stackPosition(records) {
+  let pos = _stackPos.get(records);
+  if (!pos) {
+    let lat = 0, lng = 0;
+    for (const r of records) { lat += Number(r.lat); lng += Number(r.lng); }
+    pos = { lat: lat / records.length, lng: lng / records.length };
+    _stackPos.set(records, pos);
+  }
+  return pos;
+}
+
+// Where a record is drawn: its stack's position, or its own if not on the map
+function displayPosition(rec) {
+  const group = state.markerGroups.find((g) => g.includes(rec));
+  return group ? stackPosition(group) : { lat: Number(rec.lat), lng: Number(rec.lng) };
+}
+
 function getMarkerBaseRecord(records) {
   return records.find((rec) => rec.id === state.selectedId) ?? records[0];
 }
@@ -335,10 +361,11 @@ function markerDescriptor(records, gi) {
   const size = records.length === 1
     ? (active ? 20 : 14)
     : Math.round((active ? 24 : 18) + stackExtra);
+  const pos = stackPosition(records);
   return {
     gi,
-    lat: Number(base.lat),
-    lng: Number(base.lng),
+    lat: pos.lat,
+    lng: pos.lng,
     color: typeColor(base.type),
     // Each echo uses the actual type colour of a different record in the stack
     echoes: records.filter((r) => r !== base).slice(0, 3).map((r) => typeColor(r.type)),
@@ -370,9 +397,10 @@ function handleMarkerClick(gi) {
   const records = state.markerGroups[gi];
   if (!records) return;
   const next = nextMarkerRecord(records);
-  // Only fly on first click (selecting this group); cycling within it stays put
+  // First tap flies to the stack; cycling within it stays put unless the
+  // details sheet has grown over the marker.
   const alreadyHere = records.some((r) => r.id === state.selectedId);
-  selectRecord(next.id, { pan: !alreadyHere });
+  selectRecord(next.id, { pan: alreadyHere ? "if-hidden" : true });
 }
 
 function renderMarkers() {
@@ -653,6 +681,30 @@ function syncPanelInsets({ duration } = {}) {
   engine?.setInsets({ left, right }, duration == null ? undefined : { duration });
 }
 
+/*
+ * The mobile sheet's height settles only after its photo and text load, so
+ * the first camera move can leave the marker under it. When the sheet
+ * resizes, nudge the map if (and only if) the selected marker is now hidden.
+ * If the map is mid-flight, check again once it lands.
+ */
+let recheckAfterMove = false;
+function keepSelectedClearOfSheet() {
+  if (!isMobile() || !engine || state.selectedId == null) return;
+  // Expanded or being dragged: the reader is reading, leave the map alone
+  if (el.dossier.classList.contains("is-expanded") || el.dossier.classList.contains("is-dragging")) return;
+  if (engine.isMoving()) { recheckAfterMove = true; return; }
+  recheckAfterMove = false;
+  const rec = state.records.find((r) => r.id === state.selectedId);
+  if (rec) smartFlyTo(rec, { onlyIfHidden: true });
+}
+if ("ResizeObserver" in window) {
+  let timer = 0;
+  new ResizeObserver(() => {
+    clearTimeout(timer);
+    timer = setTimeout(keepSelectedClearOfSheet, 120);
+  }).observe(el.dossier);
+}
+
 function setDossierExpanded(expanded) {
   el.dossier.classList.toggle("is-expanded", expanded);
   el.dossierGrabber.setAttribute("aria-expanded", String(expanded));
@@ -695,18 +747,20 @@ function renderResults() {
     return;
   }
 
-  el.resultsList.innerHTML = state.filtered.map((r, i) => {
+  el.resultsList.innerHTML = state.filtered.map((r) => {
     const recordId = safeRecordId(r.id);
     if (recordId == null) return "";
     const active = r.id === state.selectedId;
-    const tags = [r.type, r.spatial].filter(Boolean).slice(0, 2);
-    const n    = String(i + 1).padStart(3, "0");
+    const tags = [
+      r.type && `<span class="entry-tag entry-tag--type" style="--tag-color:${typeColor(r.type)}">${esc(r.type)}</span>`,
+      r.spatial && `<span class="entry-tag">${esc(r.spatial)}</span>`,
+    ].filter(Boolean);
     return `
       <li>
-        <button class="ledger-entry${active ? " is-active" : ""}" type="button" data-id="${recordId}" data-idx="${n}"${active ? ` aria-current="true"` : ""}>
+        <button class="ledger-entry${active ? " is-active" : ""}" type="button" data-id="${recordId}"${active ? ` aria-current="true"` : ""}>
           <span class="entry-title">${esc(r.title)}</span>
           <span class="entry-loc">${esc(r.label || r.place || r.spatial || "—")}</span>
-          <span class="entry-tags">${tags.map((t) => `<span class="entry-tag">${esc(t)}</span>`).join("")}</span>
+          <span class="entry-tags">${tags.join("")}</span>
         </button>
       </li>`;
   }).join("");
@@ -765,15 +819,22 @@ function sheetInset() {
   return Math.max(0, Math.round(Math.min(mapRect.bottom, window.innerHeight) - sheetTop));
 }
 
-function smartFlyTo(rec) {
+function smartFlyTo(rec, { onlyIfHidden = false } = {}) {
   if (!engine) return;
-  const lat = Number(rec.lat), lng = Number(rec.lng);
+  const { lat, lng } = displayPosition(rec);
   const targetZoom = getSelectionZoom(rec);
   const currentZoom = engine.getZoom();
   const bottomInset = sheetInset();
 
   if (prefersReducedMotion()) {
     engine.flyTo({ lat, lng, zoom: Math.max(currentZoom, targetZoom), bottomInset, animate: false });
+    return;
+  }
+
+  if (onlyIfHidden) {
+    if (!engine.isVisible(lat, lng, { bottomInset, margin: 0.06 })) {
+      engine.flyTo({ lat, lng, zoom: currentZoom, bottomInset, mode: "pan", animate: !prefersReducedMotion() });
+    }
     return;
   }
 
@@ -824,8 +885,9 @@ function selectRecord(id, { pan = false, focusDetails = false, quiet = false, up
 
   if (pan && rec) {
     // Let the bottom sheet lay out first so the offset is right
-    if (isMobile()) requestAnimationFrame(() => smartFlyTo(rec));
-    else smartFlyTo(rec);
+    const opts = { onlyIfHidden: pan === "if-hidden" };
+    if (isMobile()) requestAnimationFrame(() => smartFlyTo(rec, opts));
+    else smartFlyTo(rec, opts);
   }
 
   if (updateUrl) syncUrl();
@@ -976,14 +1038,10 @@ el.searchInput.addEventListener("keydown", (event) => {
     closeDialog(el.searchSheet);
   }
 });
-$("sheet-catalog-btn").addEventListener("click", () => {
-  closeDialog(el.searchSheet, { restoreFocus: false });
-  openCatalog(el.mobileSearchBtn);
-});
-$("sheet-inst-btn").addEventListener("click", () => {
-  closeDialog(el.searchSheet, { restoreFocus: false });
-  openInstitutions(el.mobileSearchBtn);
-});
+// These open on top of the search sheet, so closing them returns to it.
+// Picking something in them closes both and shows the result on the map.
+$("sheet-catalog-btn").addEventListener("click", () => openCatalog());
+$("sheet-inst-btn").addEventListener("click", () => openInstitutions());
 
 mobileMQ.addEventListener?.("change", () => {
   applyLayout();
@@ -1079,6 +1137,7 @@ el.catalogGrid.addEventListener("click", (event) => {
   if (!card) return;
   const id = Number(card.dataset.id);
   closeDialog(el.catalog, { restoreFocus: false });
+  closeDialog(el.searchSheet, { restoreFocus: false });
   // Clear any active filters so the selected record is visible on the map
   el.searchInput.value = "";
   el.typeFilter.value = "all";
@@ -1172,7 +1231,9 @@ el.instList.addEventListener("click", (event) => {
   if (!button) return;
   el.searchInput.value = button.dataset.inst;
   el.typeFilter.value = "all";
-  closeDialog(el.instModal);
+  const fromSheet = isDialogOpen(el.searchSheet);
+  closeDialog(el.instModal, { restoreFocus: !fromSheet });
+  if (fromSheet) closeDialog(el.searchSheet);
   applyFilters();
 });
 
@@ -1338,7 +1399,7 @@ function applyMeta(meta) {
   el.fetchedAt.textContent =
     meta.source === "archive"
       ? `Archive · ${fmtDate(meta.archiveDate || meta.fetchedAt)}`
-      : `Updated ${fmtDate(meta.fetchedAt)}`;
+      : `Synced ${fmtDate(meta.fetchedAt)}`;
 }
 
 function applyRecords(records) {
@@ -1432,7 +1493,7 @@ const dataReady = (async () => {
   const target = state.selectedId != null ? state.records.find((r) => r.id === state.selectedId) : null;
   if (target) {
     const zoom = getSelectionZoom(target);
-    engine.flyTo({ lat: Number(target.lat), lng: Number(target.lng), zoom, bottomInset: sheetInset(), animate: false });
+    engine.flyTo({ ...displayPosition(target), zoom, bottomInset: sheetInset(), animate: false });
   } else {
     fitToRecords(state.filtered, { animate: false });
   }

@@ -251,13 +251,22 @@ export async function createMapLibreEngine(container, options) {
       { layers: [HIT_LAYER] },
     );
     if (!features.length) return null;
-    // Prefer the active marker, then the nearest one
+    // Prefer the active marker, then the nearest one. Markers within a pixel
+    // or two of each other (common when zoomed out) go to the bigger stack,
+    // which is also the bigger circle, so repeated taps land on the same one.
     let best = null;
     let bestDist = Infinity;
     for (const f of features) {
-      const p = map.project(f.geometry.coordinates);
+      // Use the exact coordinates: rendered geometry is rounded to tile
+      // precision (about a kilometre at low zoom), which made taps on
+      // neighbouring markers pick one at random.
+      const p = map.project([f.properties.lng, f.properties.lat]);
       const d = Math.hypot(p.x - point.x, p.y - point.y) - (f.properties.active ? 100 : 0);
-      if (d < bestDist) { best = f; bestDist = d; }
+      const tie = best && Math.abs(d - bestDist) < 2;
+      if (tie ? f.properties.count > best.properties.count : d < bestDist) {
+        best = f;
+        bestDist = Math.min(d, bestDist);
+      }
     }
     return best;
   }
@@ -265,6 +274,25 @@ export async function createMapLibreEngine(container, options) {
   map.on("click", (event) => {
     const feature = featureAt(event.point);
     if (feature) onMarkerClick?.(feature.properties.gi);
+  });
+
+  // Repeated taps or clicks on a marker cycle through its stack; they must
+  // not also zoom the map (double-click / double-tap zoom). Turn that
+  // gesture off while the pointer is on a marker, and back on shortly after.
+  let dblZoomTimer = 0;
+  const suppressDoubleZoom = () => {
+    map.doubleClickZoom.disable();
+    clearTimeout(dblZoomTimer);
+    dblZoomTimer = setTimeout(() => map.doubleClickZoom.enable(), 500);
+  };
+  map.on("mousedown", (event) => {
+    if (featureAt(event.point)) suppressDoubleZoom();
+  });
+  map.on("touchstart", (event) => {
+    if (event.points?.length === 1 && featureAt(event.point)) suppressDoubleZoom();
+  });
+  map.on("dblclick", (event) => {
+    if (featureAt(event.point)) event.preventDefault();
   });
 
   const popup = hoverTooltips
@@ -293,7 +321,7 @@ export async function createMapLibreEngine(container, options) {
       hoveredGi = gi;
       popup.setHTML(feature.properties.tooltip);
     }
-    popup.setLngLat(feature.geometry.coordinates).addTo(map);
+    popup.setLngLat([feature.properties.lng, feature.properties.lat]).addTo(map);
   });
   canvas.addEventListener("mouseleave", () => {
     popup?.remove();
@@ -342,6 +370,8 @@ export async function createMapLibreEngine(container, options) {
           geometry: { type: "Point", coordinates: [d.lng, d.lat] },
           properties: {
             gi: d.gi,
+            lat: d.lat,
+            lng: d.lng,
             color: d.color,
             echo1: d.echoes[0] || d.color,
             echo2: d.echoes[1] || d.color,
@@ -387,6 +417,14 @@ export async function createMapLibreEngine(container, options) {
         map.easeTo({ padding: padding(lastBottomInset), duration, easing: easeOutCubic });
       });
     },
+
+    /** Screen position (CSS px, relative to the map) of a coordinate. */
+    project(lat, lng) {
+      const p = map.project([lng, lat]);
+      return { x: p.x, y: p.y };
+    },
+
+    isMoving: () => map.isMoving(),
 
     getZoom: () => map.getZoom(),
     getCenter() {
