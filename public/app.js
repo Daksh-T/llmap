@@ -97,8 +97,6 @@ const el = {
   ledgerToggle: $("ledger-toggle"),
   // Mobile search
   mobileSearchBtn: $("mobile-search-btn"),
-  mobileSearchLabel: $("mobile-search-label"),
-  mobileSearchBadge: $("mobile-search-badge"),
   searchSheet: $("search-sheet"),
   searchSheetFields: $("search-sheet-fields"),
   searchSheetResults: $("search-sheet-results"),
@@ -938,22 +936,17 @@ function syncFilterUi() {
   const q = currentQuery();
   const t = el.typeFilter.value;
   const active = Boolean(q) || t !== "all";
-  const typeLabel = t !== "all" ? t : "";
-  const summary = q ? `“${q}”` : typeLabel;
+  const n = state.filtered.length;
 
-  el.mobileSearchLabel.textContent = active ? summary : "Search";
-  el.mobileSearchBadge.hidden = !active;
-  el.mobileSearchBadge.textContent = active ? String(state.filtered.length) : "";
-  // Accessible name starts with the visible text (WCAG 2.5.3 Label in Name)
-  el.mobileSearchBtn.setAttribute(
-    "aria-label",
-    active ? `${summary} ${state.filtered.length} — edit search` : "Search memorials",
-  );
+  // The search button stays a plain "Search" button; the chip over the map
+  // is the one place that shows the active filter (and clears it).
+  el.mobileSearchBtn.setAttribute("aria-label", active ? "Search memorials (filter active)" : "Search memorials");
 
   el.filterChip.hidden = !active;
   if (active) {
+    const summary = [q, t !== "all" ? t : ""].filter(Boolean).join(" · ");
     el.filterChipOpen.innerHTML =
-      `${esc(summary)} · ${state.filtered.length}<span class="visually-hidden"> results — edit search</span>`;
+      `${esc(summary)} · ${n} result${n === 1 ? "" : "s"}<span class="visually-hidden"> — edit search</span>`;
   }
 }
 
