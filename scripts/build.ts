@@ -25,11 +25,11 @@ const FONTS: Array<{ family: string; pkg: string; slug: string; weight: number; 
   { family: "Playfair Display", pkg: "playfair-display", slug: "playfair-display", weight: 400, style: "italic" },
   { family: "Playfair Display", pkg: "playfair-display", slug: "playfair-display", weight: 600, style: "normal" },
   { family: "Playfair Display", pkg: "playfair-display", slug: "playfair-display", weight: 700, style: "normal" },
-  { family: "IBM Plex Sans", pkg: "ibm-plex-sans", slug: "ibm-plex-sans", weight: 400, style: "normal" },
-  { family: "IBM Plex Sans", pkg: "ibm-plex-sans", slug: "ibm-plex-sans", weight: 500, style: "normal" },
-  { family: "IBM Plex Sans", pkg: "ibm-plex-sans", slug: "ibm-plex-sans", weight: 600, style: "normal" },
-  { family: "IBM Plex Mono", pkg: "ibm-plex-mono", slug: "ibm-plex-mono", weight: 400, style: "normal" },
-  { family: "IBM Plex Mono", pkg: "ibm-plex-mono", slug: "ibm-plex-mono", weight: 500, style: "normal" },
+];
+
+// Variable fonts: one file covers the whole weight range.
+const VARIABLE_FONTS: Array<{ family: string; pkg: string; slug: string; weights: string }> = [
+  { family: "Funnel Sans", pkg: "funnel-sans", slug: "funnel-sans", weights: "300 800" },
 ];
 
 // Latin + common punctuation; matches Fontsource's "latin" subset
@@ -55,8 +55,16 @@ async function copyAssets() {
         `font-display:swap;src:url(/fonts/${name}) format("woff2");unicode-range:${LATIN_RANGE};}`,
     );
   }
+  for (const f of VARIABLE_FONTS) {
+    const name = `${f.slug}-latin-wght-normal.woff2`;
+    await copyFile(join(NM, "@fontsource-variable", f.pkg, "files", name), join(fonts, name));
+    faces.push(
+      `@font-face{font-family:"${f.family}";font-style:normal;font-weight:${f.weights};` +
+        `font-display:swap;src:url(/fonts/${name}) format("woff2-variations");unicode-range:${LATIN_RANGE};}`,
+    );
+  }
   await writeFile(join(fonts, "fonts.css"), faces.join("\n") + "\n");
-  console.log(`  ✓ vendor + ${FONTS.length} fonts copied`);
+  console.log(`  ✓ vendor + ${FONTS.length + VARIABLE_FONTS.length} fonts copied`);
 }
 
 const SITE_URL = process.env.SITE_URL?.trim() || "https://llmap-iota.vercel.app";

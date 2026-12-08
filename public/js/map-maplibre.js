@@ -9,10 +9,10 @@
 
 import { loadScript, loadStyle, withTimeout } from "./load.js";
 
-// Basemaps, tried in order. Dark: Stadia Alidade Smooth Dark (authorised by
-// domain, so no key ships to the browser; localhost works too). Light:
-// OpenFreeMap Liberty (no key, no limits). CARTO is the fallback for both;
-// its light Voyager style is darkened with a CSS filter for the dark theme.
+// Basemaps, tried in order. Stadia (Alidade Smooth Dark, Outdoors) is
+// authorised by domain, so no key ships to the browser; localhost works too.
+// OpenFreeMap Liberty needs no key. CARTO is the last resort for both; its
+// light Voyager style is darkened with a CSS filter for the dark theme.
 // `filter: false` means the style is shown as designed, with no CSS filter.
 const STYLES = {
   dark: [
@@ -21,10 +21,26 @@ const STYLES = {
     { url: "https://tiles.openfreemap.org/styles/liberty", filter: true },
   ],
   light: [
+    { url: "https://tiles.stadiamaps.com/styles/outdoors.json", filter: false },
     { url: "https://tiles.openfreemap.org/styles/liberty", filter: false },
     { url: "https://basemaps.cartocdn.com/gl/positron-gl-style/style.json", filter: true },
   ],
 };
+
+// Layers that compete with the memorial markers: points of interest, road
+// shields, airports, peaks, ski runs, footpaths, one-way arrows. They are
+// removed from whichever basemap loads.
+const BUSY_SOURCE_LAYERS = new Set(["poi", "aerodrome_label", "mountain_peak", "piste"]);
+const BUSY_LAYER_ID = /(^|[-_])(poi|shield|aeroway|airport|cablecar|ski|path|peak|arrow)s?([-_]|$)/;
+
+function quietStyle(style) {
+  return {
+    ...style,
+    layers: style.layers.filter(
+      (layer) => !BUSY_SOURCE_LAYERS.has(layer["source-layer"]) && !BUSY_LAYER_ID.test(layer.id),
+    ),
+  };
+}
 
 // Last resort: a plain background so the memorials still show and work.
 const FALLBACK_STYLE = (theme) => ({
@@ -69,10 +85,14 @@ export async function createMapLibreEngine(container, options) {
   let theme = initialTheme;
   let markerData = { type: "FeatureCollection", features: [] };
   const styleCache = new Map();
+  // Set when a basemap host refuses requests mid-session (quota, auth); its
+  // styles are skipped from then on.
+  const refusedHosts = new Set();
 
   async function resolveStyle(t) {
     if (styleCache.has(t)) return styleCache.get(t);
     for (const { url, filter } of STYLES[t] || STYLES.dark) {
+      if (refusedHosts.has(new URL(url).hostname)) continue;
       try {
         const u = new URL(url);
         if (cartoApiKey && u.hostname.endsWith("cartocdn.com")) u.searchParams.set("key", cartoApiKey);
@@ -80,7 +100,7 @@ export async function createMapLibreEngine(container, options) {
         if (!res.ok) throw new Error(String(res.status));
         const style = await res.json();
         if (!Array.isArray(style?.layers)) throw new Error("not a style");
-        const entry = { style, filter };
+        const entry = { style: quietStyle(style), filter };
         styleCache.set(t, entry);
         return entry;
       } catch (err) {
@@ -144,7 +164,24 @@ export async function createMapLibreEngine(container, options) {
 
   map.on("movestart", () => onMoveStart?.());
   map.on("moveend", () => onMoveEnd?.());
-  map.on("error", (event) => console.warn("[map]", event?.error?.message || event));
+  map.on("error", (event) => {
+    const error = event?.error;
+    console.warn("[map]", error?.message || event);
+    // A tile host that starts refusing requests (e.g. its free quota ran out)
+    // is dropped for the rest of the visit, and the next basemap is loaded.
+    if (![401, 402, 403, 429].includes(error?.status) || !error?.url) return;
+    let host;
+    try { host = new URL(error.url).hostname; } catch { return; }
+    if (refusedHosts.has(host) || !Object.values(STYLES).flat().some((s) => new URL(s.url).hostname === host)) return;
+    refusedHosts.add(host);
+    styleCache.clear();
+    const current = theme;
+    resolveStyle(current).then((entry) => {
+      if (theme !== current) return;
+      applyBasemap(entry);
+      map.setStyle(entry.style);
+    });
+  });
 
   /* ── Marker layers ─────────────────────────────────── */
 

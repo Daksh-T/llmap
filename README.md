@@ -29,8 +29,10 @@ Redeploy (or add a Vercel deploy hook on a schedule) to refresh the snapshot.
 
 MapLibre GL renders the basemap and the memorial markers on the GPU, so zooming and pinching are continuous. Basemaps are tried in order:
 
-1. **Dark theme: Stadia Maps Alidade Smooth Dark. Light theme: OpenFreeMap Liberty.** Stadia authorises requests by domain (`llmap-iota.vercel.app` is registered in the Stadia dashboard; `localhost` works without setup), so no API key ships to the browser. Add any new production domain there too. OpenFreeMap needs no key.
-2. **CARTO** (Voyager darkened with a CSS filter for dark, Positron for light) — used automatically if the first choice is unreachable, e.g. on preview deployments whose domain Stadia doesn't know. `CARTO_API_KEY` (optional) is added to CARTO requests.
+1. **Dark theme: Stadia Maps Alidade Smooth Dark. Light theme: Stadia Maps Outdoors.** Stadia authorises requests by domain (`llmap-iota.vercel.app` is registered in the Stadia dashboard; `localhost` works without setup), so no API key ships to the browser. Add any new production domain there too.
+2. **If Stadia is unreachable** (e.g. on preview deployments whose domain Stadia doesn't know): OpenFreeMap Liberty (no key) for light, then CARTO (Voyager darkened with a CSS filter for dark, Positron for light). `CARTO_API_KEY` (optional) is added to CARTO requests.
+
+Points of interest, road shields, airports, peaks, ski runs, footpaths and one-way arrows are removed from whichever basemap loads, so nothing competes with the memorial markers.
 3. A plain background — the markers, index and details keep working even with no basemap.
 
 ## Search engines

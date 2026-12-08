@@ -239,11 +239,23 @@ function syncInert() {
   }
 }
 
+/*
+ * The topbar's "An interface over locatinglegacies.org" line is for the
+ * first look at the map: it steps aside while any panel or dialog is open
+ * and returns once they are all closed.
+ */
+function syncPanelsOpen() {
+  const ledgerOpen = !isMobile() && !el.ledger.classList.contains("is-collapsed");
+  const dossierOpen = !el.dossier.classList.contains("is-hidden");
+  document.body.classList.toggle("has-open-panel", ledgerOpen || dossierOpen || dialogStack.length > 0);
+}
+
 function openDialog(dialog, { initialFocus, onClose } = {}) {
   if (dialogStack.some((d) => d.dialog === dialog)) return;
   dialogStack.push({ dialog, returnFocus: document.activeElement, onClose });
   dialog.removeAttribute("hidden");
   syncInert();
+  syncPanelsOpen();
   requestAnimationFrame(() => (initialFocus || dialog.querySelector(FOCUSABLE))?.focus());
 }
 
@@ -253,6 +265,7 @@ function closeDialog(dialog, { restoreFocus = true } = {}) {
   const [entry] = dialogStack.splice(index, 1);
   dialog.setAttribute("hidden", "");
   syncInert();
+  syncPanelsOpen();
   entry.onClose?.();
   if (restoreFocus && entry.returnFocus instanceof HTMLElement && entry.returnFocus.isConnected) {
     entry.returnFocus.focus({ preventScroll: true });
@@ -661,6 +674,7 @@ function setDossierOpen(open) {
   el.dossier.toggleAttribute("inert", !open);
   if (!open) setDossierExpanded(false);
   document.body.classList.toggle("has-dossier", open);
+  syncPanelsOpen();
   syncPanelInsets();
 }
 
@@ -718,6 +732,7 @@ function setLedgerOpen(open) {
   el.ledgerToggle.setAttribute("aria-expanded", String(open));
   // A collapsed (off-screen) index must not keep focusable children
   el.ledger.toggleAttribute("inert", !open && !isMobile());
+  syncPanelsOpen();
   syncPanelInsets();
 }
 
