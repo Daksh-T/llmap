@@ -14,7 +14,7 @@ type Source = typeof PRIMARY_SOURCE | typeof REWRITELESS_SOURCE;
 
 const PER_PAGE = 500;
 const MAX_PAGES = 20;
-const FRESH_TTL_SECONDS = 60 * 15;
+const FRESH_TTL_SECONDS = 60 * 60;
 const FRESH_TTL_MS = FRESH_TTL_SECONDS * 1000;
 const STALE_WHILE_REVALIDATE_SECONDS = 60 * 60 * 24 * 7;
 // After a failed refresh, keep serving the last good copy for a while before
@@ -22,6 +22,11 @@ const STALE_WHILE_REVALIDATE_SECONDS = 60 * 60 * 24 * 7;
 const REFRESH_BACKOFF_MS = FRESH_TTL_MS;
 // A crawl that returns far fewer records than the copy we hold is treated as a bad crawl.
 const MIN_RETAINED_RATIO = 0.5;
+// CDN lifetime of a copy that is still waiting on a live refresh.
+const STALE_TTL_SECONDS = 60 * 5;
+// How long a function that reads through /api/legacies reuses what it got.
+const SHARED_REUSE_MS = 10 * 60 * 1000;
+const SHARED_TIMEOUT_MS = 15_000;
 const SNAPSHOT_PATH = join("public", "data", "legacies.json");
 
 export type FetchOptions = {
@@ -453,9 +458,52 @@ async function resolvePayload(origin?: string): Promise<{ payload: LegaciesPaylo
   return { payload: await refresh(), fresh: true };
 }
 
-/** Shared by the API route and the SEO pages. */
+/** The API route's own copy: crawls the upstream when it is due. */
 export async function getLegaciesPayload(origin?: string): Promise<LegaciesPayload> {
   return (await resolvePayload(origin)).payload;
+}
+
+let sharedCopy: LegaciesPayload | null = null;
+let sharedCheckedAt = 0;
+let sharedLoad: Promise<LegaciesPayload> | null = null;
+
+async function readThroughApi(origin: string): Promise<LegaciesPayload> {
+  try {
+    const response = await fetch(new URL("/api/legacies", origin), {
+      signal: AbortSignal.timeout(SHARED_TIMEOUT_MS),
+    });
+    if (response.ok) {
+      const payload = await response.json();
+      if (isValidPayload(payload)) return payload;
+    }
+  } catch {}
+  return getLegaciesPayload(origin);
+}
+
+/**
+ * For other functions (the SEO pages): reads /api/legacies through the CDN,
+ * so only the API route ever crawls the upstream. Each copy is reused for a
+ * few minutes. If the API can't be reached (e.g. a protected preview), this
+ * uses the same last-known-good logic as the API route.
+ */
+export async function getSharedLegaciesPayload(origin: string): Promise<LegaciesPayload> {
+  if (sharedCopy && Date.now() - sharedCheckedAt < SHARED_REUSE_MS) return sharedCopy;
+  sharedLoad ??= readThroughApi(origin)
+    .then((payload) => {
+      if (!sharedCopy || Date.parse(payload.meta.fetchedAt) >= Date.parse(sharedCopy.meta.fetchedAt)) {
+        sharedCopy = payload;
+      }
+      sharedCheckedAt = Date.now();
+      return sharedCopy!;
+    })
+    .catch((error) => {
+      if (sharedCopy) return sharedCopy;
+      throw error;
+    })
+    .finally(() => {
+      sharedLoad = null;
+    });
+  return sharedLoad;
 }
 
 export function __resetCacheForTests(
@@ -467,6 +515,9 @@ export function __resetCacheForTests(
   refreshing = null;
   snapshotLoad = null;
   snapshotOverride = { value: config.snapshot ?? null };
+  sharedCopy = null;
+  sharedCheckedAt = 0;
+  sharedLoad = null;
   fetchOptions = config.fetch ?? {};
 }
 
@@ -492,10 +543,10 @@ export default {
 
       return Response.json(payload, {
         headers: {
-          // Fresh: the CDN serves it for 15 minutes. Either way the CDN keeps
+          // Fresh: the CDN serves it for an hour. Either way the CDN keeps
           // serving its copy instantly for a week while one background request
-          // revalidates; a copy awaiting a live refresh is rechecked after a minute.
-          "Cache-Control": `public, max-age=60, s-maxage=${fresh ? FRESH_TTL_SECONDS : 60}, stale-while-revalidate=${STALE_WHILE_REVALIDATE_SECONDS}`,
+          // revalidates; a copy awaiting a live refresh is rechecked after 5 minutes.
+          "Cache-Control": `public, max-age=60, s-maxage=${fresh ? FRESH_TTL_SECONDS : STALE_TTL_SECONDS}, stale-while-revalidate=${STALE_WHILE_REVALIDATE_SECONDS}`,
         },
       });
     } catch (error) {

@@ -11,9 +11,9 @@
  * Rewrites live in vercel.json (and dev.ts for local development).
  */
 
-import { getLegaciesPayload } from "./legacies";
+import { getSharedLegaciesPayload } from "./legacies";
 
-type Rec = Awaited<ReturnType<typeof getLegaciesPayload>>["records"][number];
+type Rec = Awaited<ReturnType<typeof getSharedLegaciesPayload>>["records"][number];
 
 const SITE_NAME = "Locating Legacies Atlas";
 const DEFAULT_SITE_URL = "https://llmap-iota.vercel.app";
@@ -344,7 +344,7 @@ export default {
 
     let payload;
     try {
-      payload = await getLegaciesPayload(url.origin);
+      payload = await getSharedLegaciesPayload(url.origin);
     } catch {
       return new Response("Memorial data is temporarily unavailable.", {
         status: 503,

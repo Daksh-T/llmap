@@ -3,6 +3,7 @@ import handler, {
   __resetCacheForTests,
   __waitForRefreshForTests,
   fetchLiveLegaciesData,
+  getSharedLegaciesPayload,
   type FetchOptions,
   type LegaciesPayload,
 } from "./legacies";
@@ -118,7 +119,7 @@ describe("/api/legacies", () => {
     expect(second.status).toBe(200);
     expect(third.status).toBe(200);
     expect(fetchCalls).toBe(1);
-    expect(third.headers.get("cache-control")).toContain("s-maxage=900");
+    expect(third.headers.get("cache-control")).toContain("s-maxage=3600");
   });
 
   it("fetches pages one at a time, never concurrently", async () => {
@@ -209,7 +210,7 @@ describe("/api/legacies", () => {
     const stale = await first.json();
     expect(first.status).toBe(200);
     expect(stale.records[0].title).toBe("Snapshot 1");
-    expect(first.headers.get("cache-control")).toContain("s-maxage=60,");
+    expect(first.headers.get("cache-control")).toContain("s-maxage=300,");
 
     release();
     await __waitForRefreshForTests();
@@ -217,7 +218,7 @@ describe("/api/legacies", () => {
     const second = await request();
     const live = await second.json();
     expect(live.records).toHaveLength(3);
-    expect(second.headers.get("cache-control")).toContain("s-maxage=900");
+    expect(second.headers.get("cache-control")).toContain("s-maxage=3600");
   });
 
   it("keeps serving the snapshot when the upstream is down", async () => {
@@ -246,7 +247,7 @@ describe("/api/legacies", () => {
 
     expect(response.status).toBe(200);
     expect(fetchCalls).toBe(0);
-    expect(response.headers.get("cache-control")).toContain("s-maxage=900");
+    expect(response.headers.get("cache-control")).toContain("s-maxage=3600");
   });
 
   it("does not replace a good copy with a much smaller crawl", async () => {
@@ -259,5 +260,31 @@ describe("/api/legacies", () => {
     const response = await request();
 
     expect((await response.json()).records).toHaveLength(6);
+  });
+
+  it("reads /api/legacies for shared consumers without crawling the upstream", async () => {
+    const copy = snapshotPayload([1, 2, 3], new Date().toISOString());
+    const seen: string[] = [];
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url = String(input);
+      seen.push(url);
+      return Response.json(copy);
+    }) as typeof fetch;
+
+    const first = await getSharedLegaciesPayload("https://example.com");
+    const second = await getSharedLegaciesPayload("https://example.com");
+
+    expect(first.records).toHaveLength(3);
+    expect(second).toBe(first);
+    expect(seen).toEqual(["https://example.com/api/legacies"]);
+  });
+
+  it("uses the local copy when /api/legacies can't be read", async () => {
+    __resetCacheForTests({ fetch: FAST, snapshot: snapshotPayload([7], new Date().toISOString()) });
+    globalThis.fetch = (async () => new Response("Unauthorized", { status: 401 })) as typeof fetch;
+
+    const payload = await getSharedLegaciesPayload("https://example.com");
+
+    expect(payload.records[0].id).toBe(7);
   });
 });
