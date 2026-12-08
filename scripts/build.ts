@@ -4,16 +4,18 @@
  *  1. Copies the map engine and web fonts into public/ so the page loads
  *     them from its own origin (no extra DNS/TLS round trips to CDNs).
  *  2. Writes a static data snapshot to public/data/legacies.json so first
- *     paint never waits on the upstream Omeka API. The client falls back to
- *     /api/legacies if the snapshot is missing and refreshes stale snapshots
- *     in the background.
+ *     paint never waits on the upstream Omeka API. It is a full live crawl;
+ *     if the upstream can't be read, the snapshot currently deployed at
+ *     SITE_URL is carried forward. The client refreshes stale snapshots in
+ *     the background, and the API functions use the snapshot as their
+ *     last-known-good copy.
  *
  * Usage: bun scripts/build.ts [--skip-data]
  */
 
 import { copyFile, mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { fetchLiveLegaciesData } from "../api/legacies.ts";
+import { fetchLiveLegaciesData, isValidPayload } from "../api/legacies.ts";
 
 const ROOT = join(import.meta.dir, "..");
 const PUBLIC = join(ROOT, "public");
@@ -57,31 +59,42 @@ async function copyAssets() {
   console.log(`  ✓ vendor + ${FONTS.length} fonts copied`);
 }
 
-// Only live data is snapshotted. The archive fallback has no descriptions or
-// types, so if the live API is down at build time we ship no snapshot and the
-// page loads from /api/legacies instead (which retries live on every request).
+const SITE_URL = process.env.SITE_URL?.trim() || "https://llmap-iota.vercel.app";
+
+// The build has no function time limit, so the crawl is given plenty of room.
+const BUILD_FETCH = { requestTimeoutMs: 120_000, deadlineMs: 8 * 60_000, attempts: 4, retryDelayMs: 5_000 };
+
+async function deployedSnapshot() {
+  const response = await fetch(new URL("/data/legacies.json", SITE_URL), { signal: AbortSignal.timeout(30_000) });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  const payload = await response.json();
+  if (!isValidPayload(payload)) throw new Error("invalid payload");
+  return payload;
+}
+
 async function snapshotData() {
   const started = Date.now();
   const target = join(PUBLIC, "data", "legacies.json");
-  let lastError: unknown;
-  for (let attempt = 1; attempt <= 3; attempt++) {
-    try {
-      const payload = await fetchLiveLegaciesData();
-      await mkdir(join(PUBLIC, "data"), { recursive: true });
-      await writeFile(target, JSON.stringify(payload));
-      console.log(
-        `  ✓ data snapshot: ${payload.records.length} live records in ${Date.now() - started}ms (attempt ${attempt})`,
-      );
-      return;
-    } catch (error) {
-      lastError = error;
-      console.warn(`  ! live data attempt ${attempt} failed: ${error instanceof Error ? error.message : error}`);
-      if (attempt < 3) await new Promise((r) => setTimeout(r, attempt * 2000));
-    }
+  await mkdir(join(PUBLIC, "data"), { recursive: true });
+
+  try {
+    const payload = await fetchLiveLegaciesData(BUILD_FETCH);
+    await writeFile(target, JSON.stringify(payload));
+    console.log(`  ✓ data snapshot: ${payload.records.length} live records in ${Date.now() - started}ms`);
+    return;
+  } catch (error) {
+    console.warn(`  ! live crawl failed: ${error instanceof Error ? error.message : error}`);
   }
-  // Never fail the deploy over this, and never ship a stale or archive snapshot.
-  await rm(target, { force: true });
-  console.warn(`  ! data snapshot skipped; the page will load from /api/legacies (${lastError instanceof Error ? lastError.message : lastError})`);
+
+  try {
+    const payload = await deployedSnapshot();
+    await writeFile(target, JSON.stringify(payload));
+    console.log(`  ✓ data snapshot: carried forward ${payload.records.length} records from ${payload.meta.fetchedAt}`);
+  } catch (error) {
+    // Never fail the deploy over this; the page then loads from /api/legacies.
+    await rm(target, { force: true });
+    console.warn(`  ! data snapshot skipped (${error instanceof Error ? error.message : error})`);
+  }
 }
 
 await copyAssets();

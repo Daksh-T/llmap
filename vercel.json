@@ -6,8 +6,8 @@
   "buildCommand": "bun run build",
   "outputDirectory": "public",
   "functions": {
-    "api/legacies.ts": { "maxDuration": 60 },
-    "api/seo.ts": { "maxDuration": 60 }
+    "api/legacies.ts": { "maxDuration": 300, "includeFiles": "public/data/legacies.json" },
+    "api/seo.ts": { "maxDuration": 300, "includeFiles": "public/data/legacies.json" }
   },
   "rewrites": [
     { "source": "/robots.txt", "destination": "/api/seo?r=robots" },

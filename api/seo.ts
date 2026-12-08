@@ -344,7 +344,7 @@ export default {
 
     let payload;
     try {
-      payload = await getLegaciesPayload();
+      payload = await getLegaciesPayload(url.origin);
     } catch {
       return new Response("Memorial data is temporarily unavailable.", {
         status: 503,

@@ -1382,16 +1382,19 @@ async function loadInitialData() {
     const snapshot = await fetchJson("/data/legacies.json");
     if (snapshot.records.length) return { payload: snapshot, fromSnapshot: true };
   } catch {}
-  return { payload: await fetchJson("/api/legacies"), fromSnapshot: false };
+  try {
+    return { payload: await fetchJson("/api/legacies"), fromSnapshot: false };
+  } catch (err) {
+    console.warn("Retrying data load:", err);
+    await new Promise((resolve) => setTimeout(resolve, 3000));
+    return { payload: await fetchJson("/api/legacies"), fromSnapshot: false };
+  }
 }
 
 function applyMeta(meta) {
   el.mappedCount.textContent = String(meta.mappedItems);
   el.institutionCount.textContent = String(meta.institutions);
-  el.fetchedAt.textContent =
-    meta.source === "archive"
-      ? `Archive · ${fmtDate(meta.archiveDate || meta.fetchedAt)}`
-      : `Synced ${fmtDate(meta.fetchedAt)}`;
+  el.fetchedAt.textContent = `Synced ${fmtDate(meta.fetchedAt)}`;
 }
 
 function applyRecords(records) {
@@ -1408,6 +1411,7 @@ function applyRecords(records) {
 async function refreshInBackground(previous) {
   try {
     const live = await fetchJson("/api/legacies");
+    if (Date.parse(live.meta.fetchedAt) < Date.parse(previous.meta.fetchedAt)) return;
     if (JSON.stringify(live.records) === JSON.stringify(previous.records)) {
       applyMeta(live.meta);
       return;
@@ -1443,10 +1447,7 @@ const dataReady = (async () => {
     }
 
     const age = Date.now() - new Date(payload.meta.fetchedAt).getTime();
-    if (fromSnapshot && payload.meta.source !== "live") {
-      // An archive snapshot lacks descriptions and types: swap in live data right away
-      refreshInBackground(payload);
-    } else if (fromSnapshot && !(age < SNAPSHOT_MAX_AGE_MS)) {
+    if (fromSnapshot && !(age < SNAPSHOT_MAX_AGE_MS)) {
       const idle = window.requestIdleCallback || ((fn) => setTimeout(fn, 1500));
       idle(() => refreshInBackground(payload));
     }

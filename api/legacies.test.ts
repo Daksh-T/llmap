@@ -1,7 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import handler, { __resetCacheForTests } from "./legacies";
+import handler, {
+  __resetCacheForTests,
+  __waitForRefreshForTests,
+  fetchLiveLegaciesData,
+  type FetchOptions,
+  type LegaciesPayload,
+} from "./legacies";
 
 const originalFetch = globalThis.fetch;
+const FAST: FetchOptions = { requestTimeoutMs: 200, deadlineMs: 2_000, attempts: 2, retryDelayMs: 1 };
 
 function buildUpstreamItem(id: unknown) {
   return {
@@ -23,22 +30,47 @@ function buildUpstreamItem(id: unknown) {
   };
 }
 
-function jsonResponse(body: unknown, totalResults: number) {
-  return new Response(JSON.stringify(body), {
-    status: 200,
-    headers: {
-      "content-type": "application/json",
-      "omeka-s-total-results": String(totalResults),
-    },
-  });
+function jsonResponse(body: unknown, totalResults: number | null) {
+  const headers: Record<string, string> = { "content-type": "application/json" };
+  if (totalResults != null) headers["omeka-s-total-results"] = String(totalResults);
+  return new Response(JSON.stringify(body), { status: 200, headers });
 }
+
+function snapshotPayload(ids: number[], fetchedAt: string): LegaciesPayload {
+  return {
+    meta: { fetchedAt, totalItems: ids.length, mappedItems: ids.length, institutions: 1, topTypes: [] },
+    records: ids.map((id) => ({
+      id,
+      title: `Snapshot ${id}`,
+      description: "From snapshot",
+      lat: 35,
+      lng: -89,
+      classification: null,
+      types: ["Marker"],
+      type: "Marker",
+      contexts: [],
+      scope: null,
+      periods: [],
+      temporal: null,
+      spatial: "Test University",
+      place: null,
+      label: null,
+      people: [],
+      image: null,
+      itemUrl: `https://locatinglegacies.org/s/hub/item/${id}`,
+    })),
+  };
+}
+
+const request = () => handler.fetch(new Request("https://example.com/api/legacies"));
 
 describe("/api/legacies", () => {
   beforeEach(() => {
-    __resetCacheForTests();
+    __resetCacheForTests({ fetch: FAST });
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    await __waitForRefreshForTests();
     globalThis.fetch = originalFetch;
     __resetCacheForTests();
   });
@@ -61,15 +93,9 @@ describe("/api/legacies", () => {
 
   it("drops records with invalid upstream IDs while preserving valid records", async () => {
     globalThis.fetch = (async () =>
-      jsonResponse(
-        [
-          buildUpstreamItem(42),
-          buildUpstreamItem('"><img src=x onerror=alert(1)>'),
-        ],
-        2,
-      )) as typeof fetch;
+      jsonResponse([buildUpstreamItem(42), buildUpstreamItem('"><img src=x onerror=alert(1)>')], 1)) as typeof fetch;
 
-    const response = await handler.fetch(new Request("https://example.com/api/legacies"));
+    const response = await request();
     const payload = await response.json();
 
     expect(response.status).toBe(200);
@@ -85,110 +111,153 @@ describe("/api/legacies", () => {
       return jsonResponse([buildUpstreamItem(7)], 1);
     }) as typeof fetch;
 
-    const request = new Request("https://example.com/api/legacies");
-    const [first, second] = await Promise.all([handler.fetch(request), handler.fetch(request)]);
-    const third = await handler.fetch(request);
+    const [first, second] = await Promise.all([request(), request()]);
+    const third = await request();
 
     expect(first.status).toBe(200);
     expect(second.status).toBe(200);
     expect(third.status).toBe(200);
     expect(fetchCalls).toBe(1);
+    expect(third.headers.get("cache-control")).toContain("s-maxage=900");
   });
 
-  it("falls back to /index.php/api/items when clean URLs return 404", async () => {
+  it("fetches pages one at a time, never concurrently", async () => {
+    let active = 0;
+    let maxActive = 0;
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      await new Promise((r) => setTimeout(r, 5));
+      active -= 1;
+      const page = Number(new URL(String(input)).searchParams.get("page"));
+      const ids = Array.from({ length: page < 3 ? 500 : 10 }, (_, i) => (page - 1) * 500 + i + 1);
+      return jsonResponse(ids.map(buildUpstreamItem), 1010);
+    }) as typeof fetch;
+
+    const payload = await fetchLiveLegaciesData(FAST);
+
+    expect(maxActive).toBe(1);
+    expect(payload.records).toHaveLength(1010);
+  });
+
+  it("uses /index.php/api/items when the clean URL returns 404", async () => {
     globalThis.fetch = (async (input: string | URL | Request) => {
       const url = String(input);
-      if (url.includes("/index.php/api/items")) {
-        return jsonResponse([buildUpstreamItem(99)], 1);
-      }
+      if (url.includes("/index.php/api/items")) return jsonResponse([buildUpstreamItem(99)], 1);
       return new Response("Not Found", { status: 404 });
     }) as typeof fetch;
 
-    const response = await handler.fetch(new Request("https://example.com/api/legacies"));
+    const response = await request();
     const payload = await response.json();
 
     expect(response.status).toBe(200);
-    expect(payload.meta.source).toBe("live");
     expect(payload.records).toHaveLength(1);
     expect(payload.records[0].itemUrl).toBe("https://locatinglegacies.org/index.php/s/hub/item/99");
   });
 
-  it("retries a single failing page on /index.php/ without dropping the rest", async () => {
-    globalThis.fetch = (async (input: string | URL | Request) => {
-      const url = new URL(String(input));
-      const page = Number(url.searchParams.get("page"));
-      if (page === 2 && !url.pathname.startsWith("/index.php/")) {
-        return new Response("Bad Gateway", { status: 502 });
-      }
-      const ids = page === 1 ? Array.from({ length: 100 }, (_, i) => i + 1) : [101];
-      return jsonResponse(ids.map(buildUpstreamItem), 101);
-    }) as typeof fetch;
-
-    const response = await handler.fetch(new Request("https://example.com/api/legacies"));
-    const payload = await response.json();
-
-    expect(payload.meta.source).toBe("live");
-    expect(payload.records).toHaveLength(101);
-    expect(response.headers.get("cache-control")).toContain("stale-while-revalidate");
-  });
-
-  it("falls back to the Wayback Machine map snapshot when the live API is unavailable", async () => {
-    const markers = [
-      {
-        "o:id": 40,
-        "o:item": { "o:id": 12 },
-        "o-module-mapping:lat": 35.2049921,
-        "o-module-mapping:lng": -85.9200333,
-        "o-module-mapping:label": null,
-      },
-      {
-        "o:id": 41,
-        "o:item": { "o:id": 12 },
-        "o-module-mapping:lat": 35.2049921,
-        "o-module-mapping:lng": -85.9200333,
-        "o-module-mapping:label": "Sewanee, Tennessee",
-      },
-    ];
-    const encodedMarkers = JSON.stringify(markers).replaceAll('"', "&quot;");
-    const waybackHtml = `
-      <div class="mapping-map" data-markers="${encodedMarkers}"></div>
-      <div class="mapping-marker-popup-content" style="display:none;" data-marker-id="40" data-item-id="12">
-        <img src="https&#x3A;&#x2F;&#x2F;locatinglegacies.org&#x2F;files&#x2F;medium&#x2F;sample.jpg" alt="">
-        <div>Item: <a target="_blank" href="&#x2F;s&#x2F;hub&#x2F;item&#x2F;12">Painted portrait of William Porcher DuBose.</a></div>
-      </div>
-      <div class="mapping-marker-popup-content" style="display:none;" data-marker-id="41" data-item-id="12">
-        <h3>Sewanee, Tennessee</h3>
-        <div>Item: <a target="_blank" href="&#x2F;s&#x2F;hub&#x2F;item&#x2F;12">Painted portrait of William Porcher DuBose.</a></div>
-      </div>
-    `;
-
-    globalThis.fetch = (async (input: string | URL | Request) => {
-      const url = String(input);
-      if (url.includes("web.archive.org")) {
-        return new Response(waybackHtml, {
-          status: 200,
-          headers: { "content-type": "text/html" },
+  it("retries a page that times out", async () => {
+    let calls = 0;
+    globalThis.fetch = (async (_input: string | URL | Request, init?: RequestInit) => {
+      calls += 1;
+      if (calls === 1) {
+        return new Promise<Response>((_, reject) => {
+          init?.signal?.addEventListener("abort", () => reject(new Error("The operation timed out.")));
         });
       }
-      return new Response("Not Found", { status: 404 });
+      return jsonResponse([buildUpstreamItem(5)], 1);
     }) as typeof fetch;
 
-    const response = await handler.fetch(new Request("https://example.com/api/legacies"));
-    const payload = await response.json();
+    const payload = await fetchLiveLegaciesData(FAST);
+
+    expect(calls).toBe(2);
+    expect(payload.records[0].id).toBe(5);
+  });
+
+  it("rejects a response without the total-results header", async () => {
+    globalThis.fetch = (async () => jsonResponse([buildUpstreamItem(1)], null)) as typeof fetch;
+    await expect(fetchLiveLegaciesData(FAST)).rejects.toThrow("omeka-s-total-results");
+  });
+
+  it("rejects a crawl that comes back short", async () => {
+    globalThis.fetch = (async () => jsonResponse([buildUpstreamItem(1)], 50)) as typeof fetch;
+    await expect(fetchLiveLegaciesData(FAST)).rejects.toThrow("1 of 50");
+  });
+
+  it("returns a 502 with detail when the upstream is down and no copy exists", async () => {
+    globalThis.fetch = (async () => new Response("Bad Gateway", { status: 502 })) as typeof fetch;
+
+    const response = await request();
+    const body = await response.json();
+
+    expect(response.status).toBe(502);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(body.detail).toContain("HTTP 502");
+  });
+
+  it("answers from the snapshot immediately and refreshes it in the background", async () => {
+    const old = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+    __resetCacheForTests({ fetch: FAST, snapshot: snapshotPayload([1, 2], old) });
+
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    globalThis.fetch = (async () => {
+      await gate;
+      return jsonResponse([buildUpstreamItem(1), buildUpstreamItem(2), buildUpstreamItem(3)], 3);
+    }) as typeof fetch;
+
+    const first = await request();
+    const stale = await first.json();
+    expect(first.status).toBe(200);
+    expect(stale.records[0].title).toBe("Snapshot 1");
+    expect(first.headers.get("cache-control")).toContain("s-maxage=60,");
+
+    release();
+    await __waitForRefreshForTests();
+
+    const second = await request();
+    const live = await second.json();
+    expect(live.records).toHaveLength(3);
+    expect(second.headers.get("cache-control")).toContain("s-maxage=900");
+  });
+
+  it("keeps serving the snapshot when the upstream is down", async () => {
+    const old = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+    __resetCacheForTests({ fetch: FAST, snapshot: snapshotPayload([1, 2], old) });
+    globalThis.fetch = (async () => new Response("Bad Gateway", { status: 502 })) as typeof fetch;
+
+    const first = await request();
+    await __waitForRefreshForTests();
+    const second = await request();
+
+    expect(first.status).toBe(200);
+    expect(second.status).toBe(200);
+    expect((await second.json()).records).toHaveLength(2);
+  });
+
+  it("serves a recent snapshot as fresh without contacting the upstream", async () => {
+    __resetCacheForTests({ fetch: FAST, snapshot: snapshotPayload([1], new Date().toISOString()) });
+    let fetchCalls = 0;
+    globalThis.fetch = (async () => {
+      fetchCalls += 1;
+      return jsonResponse([], 0);
+    }) as typeof fetch;
+
+    const response = await request();
 
     expect(response.status).toBe(200);
-    expect(payload.meta.source).toBe("archive");
-    expect(response.headers.get("cache-control")).toBe("public, max-age=0, s-maxage=60");
-    expect(payload.meta.mappedItems).toBe(1);
-    expect(payload.records).toHaveLength(1);
-    expect(payload.records[0]).toMatchObject({
-      id: 12,
-      title: "Painted portrait of William Porcher DuBose.",
-      lat: 35.2049921,
-      lng: -85.9200333,
-      label: "Sewanee, Tennessee",
-      image: "https://locatinglegacies.org/files/medium/sample.jpg",
-      itemUrl: "https://web.archive.org/web/20260411001947/https://locatinglegacies.org/s/hub/item/12",
-    });
+    expect(fetchCalls).toBe(0);
+    expect(response.headers.get("cache-control")).toContain("s-maxage=900");
+  });
+
+  it("does not replace a good copy with a much smaller crawl", async () => {
+    const old = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+    __resetCacheForTests({ fetch: FAST, snapshot: snapshotPayload([1, 2, 3, 4, 5, 6], old) });
+    globalThis.fetch = (async () => jsonResponse([buildUpstreamItem(1)], 1)) as typeof fetch;
+
+    await request();
+    await __waitForRefreshForTests();
+    const response = await request();
+
+    expect((await response.json()).records).toHaveLength(6);
   });
 });

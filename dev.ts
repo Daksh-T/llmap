@@ -34,7 +34,7 @@ const MIME: Record<string, string> = {
 
 Bun.serve({
   port: PORT,
-  idleTimeout: 120, // seconds — API paginates multiple upstream requests
+  idleTimeout: 255, // seconds (Bun's maximum); a crawl of the upstream API can take a while
 
   async fetch(req) {
     const url = new URL(req.url);

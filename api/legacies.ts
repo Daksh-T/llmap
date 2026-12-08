@@ -1,25 +1,47 @@
-const LIVE_SOURCES = [
-  {
-    apiRoot: "https://locatinglegacies.org/api/items",
-    siteItemUrl: "https://locatinglegacies.org/s/hub/item",
-  },
-  {
-    apiRoot: "https://locatinglegacies.org/index.php/api/items",
-    siteItemUrl: "https://locatinglegacies.org/index.php/s/hub/item",
-  },
-] as const;
-const SITE_ITEM_URL = LIVE_SOURCES[0].siteItemUrl;
-const WAYBACK_TIMESTAMP = "20260411001947";
-const WAYBACK_ARCHIVE_DATE = "2026-04-11T00:19:47Z";
-const WAYBACK_MAP_URL = `https://web.archive.org/web/${WAYBACK_TIMESTAMP}id_/https://locatinglegacies.org/s/hub/page/map`;
-const WAYBACK_ITEM_PREFIX = `https://web.archive.org/web/${WAYBACK_TIMESTAMP}/${SITE_ITEM_URL}`;
-const CACHE_TTL_SECONDS = 60 * 15;
-const CACHE_TTL_MS = CACHE_TTL_SECONDS * 1000;
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+
+const PRIMARY_SOURCE = {
+  apiRoot: "https://locatinglegacies.org/api/items",
+  siteItemUrl: "https://locatinglegacies.org/s/hub/item",
+} as const;
+// Same Omeka install without URL rewriting; used only when the clean URL 404s.
+const REWRITELESS_SOURCE = {
+  apiRoot: "https://locatinglegacies.org/index.php/api/items",
+  siteItemUrl: "https://locatinglegacies.org/index.php/s/hub/item",
+} as const;
+type Source = typeof PRIMARY_SOURCE | typeof REWRITELESS_SOURCE;
+
+const PER_PAGE = 500;
+const MAX_PAGES = 20;
+const FRESH_TTL_SECONDS = 60 * 15;
+const FRESH_TTL_MS = FRESH_TTL_SECONDS * 1000;
 const STALE_WHILE_REVALIDATE_SECONDS = 60 * 60 * 24 * 7;
-const MAX_PAGES = 100;
-const PAGE_BATCH_SIZE = 5;
-const UPSTREAM_TIMEOUT_MS = 10_000;
-const WAYBACK_TIMEOUT_MS = 15_000;
+// After a failed refresh, keep serving the last good copy for a while before
+// asking again (jittered, so separate instances don't crawl at the same moment).
+const REFRESH_BACKOFF_MS = FRESH_TTL_MS;
+// A crawl that returns far fewer records than the copy we hold is treated as a bad crawl.
+const MIN_RETAINED_RATIO = 0.5;
+const SNAPSHOT_PATH = join("public", "data", "legacies.json");
+
+export type FetchOptions = {
+  /** Abort a single upstream request after this long. */
+  requestTimeoutMs?: number;
+  /** Give up on the whole crawl after this long. */
+  deadlineMs?: number;
+  /** Attempts per page. */
+  attempts?: number;
+  /** Base delay between attempts (multiplied by the attempt number). */
+  retryDelayMs?: number;
+};
+
+// Pages are fetched one at a time, each with a generous timeout.
+const RUNTIME_FETCH: Required<FetchOptions> = {
+  requestTimeoutMs: 60_000,
+  deadlineMs: 240_000,
+  attempts: 3,
+  retryDelayMs: 2_000,
+};
 
 type UpstreamItem = Record<string, any>;
 
@@ -44,11 +66,8 @@ type LegaciesRecord = {
   itemUrl: string;
 };
 
-type LegaciesPayload = {
+export type LegaciesPayload = {
   meta: {
-    source: "live" | "archive";
-    archiveDate?: string;
-    archiveUrl?: string;
     fetchedAt: string;
     totalItems: number;
     mappedItems: number;
@@ -57,10 +76,6 @@ type LegaciesPayload = {
   };
   records: LegaciesRecord[];
 };
-
-let cachedPayload: LegaciesPayload | null = null;
-let cacheExpiresAt = 0;
-let inFlightPayload: Promise<LegaciesPayload> | null = null;
 
 function getDisplayValue(values?: any[]): string | null {
   if (!values?.length) return null;
@@ -110,30 +125,97 @@ function buildUrl(apiRoot: string, page: number, perPage: number) {
   const url = new URL(apiRoot);
   url.searchParams.set("site_id", "7");
   url.searchParams.set("resource_template_id[]", "2");
+  url.searchParams.set("sort_by", "id");
+  url.searchParams.set("sort_order", "asc");
   url.searchParams.set("per_page", String(perPage));
   url.searchParams.set("page", String(page));
   return url;
 }
 
-async function fetchPage(apiRoot: string, page: number, perPage: number) {
-  const response = await fetch(buildUrl(apiRoot, page, perPage), {
-    headers: {
-      Accept: "application/ld+json",
-    },
-    signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
-  });
-
-  if (!response.ok) {
-    throw new Error(`Upstream API error: ${response.status}`);
+class UpstreamError extends Error {
+  constructor(
+    message: string,
+    readonly status?: number,
+  ) {
+    super(message);
   }
-
-  const items = (await response.json()) as UpstreamItem[];
-  const totalResults = Number(response.headers.get("omeka-s-total-results") ?? "0");
-
-  return { items, totalResults };
 }
 
-function normalizeRecord(item: UpstreamItem, siteItemUrl = SITE_ITEM_URL): LegaciesRecord | null {
+async function fetchPage(apiRoot: string, page: number, perPage: number, timeoutMs: number) {
+  let response: Response;
+  try {
+    response = await fetch(buildUrl(apiRoot, page, perPage), {
+      headers: { Accept: "application/ld+json" },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch (error) {
+    throw new UpstreamError(error instanceof Error ? error.message : String(error));
+  }
+
+  if (!response.ok) {
+    throw new UpstreamError(`HTTP ${response.status}`, response.status);
+  }
+
+  const totalHeader = response.headers.get("omeka-s-total-results");
+  const totalResults = totalHeader == null ? Number.NaN : Number(totalHeader);
+  if (!Number.isSafeInteger(totalResults) || totalResults < 0) {
+    throw new UpstreamError("missing or invalid omeka-s-total-results header");
+  }
+
+  let items: unknown;
+  try {
+    items = await response.json();
+  } catch {
+    throw new UpstreamError("response body is not JSON");
+  }
+  if (!Array.isArray(items)) {
+    throw new UpstreamError("response body is not an item list");
+  }
+
+  return { items: items as UpstreamItem[], totalResults };
+}
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function fetchPageWithRetry(
+  source: Source,
+  page: number,
+  opts: Required<FetchOptions>,
+  deadline: number,
+): Promise<{ source: Source; items: UpstreamItem[]; totalResults: number }> {
+  const failures: string[] = [];
+  let current = source;
+
+  for (let attempt = 1; attempt <= opts.attempts; attempt++) {
+    const remaining = deadline - Date.now();
+    if (remaining < 1_000) {
+      failures.push("crawl deadline reached");
+      break;
+    }
+
+    try {
+      const result = await fetchPage(current.apiRoot, page, PER_PAGE, Math.min(opts.requestTimeoutMs, remaining));
+      return { source: current, ...result };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      failures.push(`${current.apiRoot} page ${page} (attempt ${attempt}): ${message}`);
+
+      if (error instanceof UpstreamError && error.status === 404 && current === PRIMARY_SOURCE) {
+        current = REWRITELESS_SOURCE;
+        attempt--; // switching URL form is not a retry
+        continue;
+      }
+    }
+
+    if (attempt < opts.attempts) {
+      await sleep(Math.min(opts.retryDelayMs * attempt, Math.max(0, deadline - Date.now())));
+    }
+  }
+
+  throw new Error(failures.join("; "));
+}
+
+function normalizeRecord(item: UpstreamItem, siteItemUrl: string): LegaciesRecord | null {
   const id = parseRecordId(item["o:id"]);
   if (id == null) return null;
 
@@ -185,23 +267,7 @@ function normalizeRecord(item: UpstreamItem, siteItemUrl = SITE_ITEM_URL): Legac
   };
 }
 
-function decodeHtmlEntities(value: string): string {
-  return value
-    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => String.fromCodePoint(parseInt(hex, 16)))
-    .replace(/&#(\d+);/g, (_, dec) => String.fromCodePoint(parseInt(dec, 10)))
-    .replaceAll("&quot;", '"')
-    .replaceAll("&apos;", "'")
-    .replaceAll("&lt;", "<")
-    .replaceAll("&gt;", ">")
-    .replaceAll("&nbsp;", " ")
-    .replaceAll("&amp;", "&");
-}
-
-function buildPayload(
-  normalized: LegaciesRecord[],
-  totalItems: number,
-  extraMeta: { source: "live" | "archive"; archiveDate?: string; archiveUrl?: string },
-): LegaciesPayload {
+function buildPayload(normalized: LegaciesRecord[], totalItems: number): LegaciesPayload {
   const institutions = new Set(
     normalized.map((item) => item.spatial).filter((value): value is string => Boolean(value)),
   );
@@ -216,7 +282,6 @@ function buildPayload(
 
   return {
     meta: {
-      ...extraMeta,
       fetchedAt: new Date().toISOString(),
       totalItems,
       mappedItems: normalized.length,
@@ -230,227 +295,183 @@ function buildPayload(
   };
 }
 
-function parseWaybackMapHtml(html: string): LegaciesRecord[] {
-  const markersMatch = html.match(/data-markers="([^"]+)"/);
-  if (!markersMatch) {
-    throw new Error("Wayback map snapshot missing data-markers payload");
-  }
-
-  const rawMarkers = JSON.parse(decodeHtmlEntities(markersMatch[1])) as UpstreamItem[];
-  if (!Array.isArray(rawMarkers)) {
-    throw new Error("Wayback map snapshot has invalid data-markers payload");
-  }
-
-  type PopupInfo = {
-    title: string | null;
-    image: string | null;
-    heading: string | null;
-  };
-
-  const popupsByMarkerId = new Map<number, PopupInfo>();
-  const popupsByItemId = new Map<number, PopupInfo>();
-
-  const popupRegex =
-    /<div class="mapping-marker-popup-content"[^>]*data-marker-id="(\d+)"[^>]*data-item-id="(\d+)"[^>]*>([\s\S]*?)<\/div>\s*(?=<div class="mapping-marker-popup-content"|<\/div>)/g;
-
-  for (const match of html.matchAll(popupRegex)) {
-    const markerId = parseRecordId(match[1]);
-    const itemId = parseRecordId(match[2]);
-    const body = match[3] ?? "";
-
-    const titleMatch = body.match(/Item:\s*<a[^>]*>([\s\S]*?)<\/a>/);
-    const imgMatch = body.match(/<img\s+[^>]*src="([^"]+)"/);
-    const headingMatch = body.match(/<h3[^>]*>([\s\S]*?)<\/h3>/);
-
-    const info: PopupInfo = {
-      title: titleMatch ? normalizeText(decodeHtmlEntities(titleMatch[1])) : null,
-      image: imgMatch ? decodeHtmlEntities(imgMatch[1]).trim() || null : null,
-      heading: headingMatch ? normalizeText(decodeHtmlEntities(headingMatch[1])) : null,
-    };
-
-    if (markerId != null) popupsByMarkerId.set(markerId, info);
-    if (itemId != null && !popupsByItemId.has(itemId)) popupsByItemId.set(itemId, info);
-  }
-
-  const recordsByItemId = new Map<number, LegaciesRecord>();
-
-  for (const marker of rawMarkers) {
-    const itemId = parseRecordId(marker?.["o:item"]?.["o:id"]);
-    if (itemId == null) continue;
-
-    const lat = Number(marker?.["o-module-mapping:lat"]);
-    const lng = Number(marker?.["o-module-mapping:lng"]);
-    if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
-
-    const markerId = parseRecordId(marker?.["o:id"]);
-    const popup =
-      (markerId != null ? popupsByMarkerId.get(markerId) : undefined) ??
-      popupsByItemId.get(itemId);
-
-    const label = normalizeText(
-      typeof marker?.["o-module-mapping:label"] === "string"
-        ? marker["o-module-mapping:label"]
-        : popup?.heading ?? null,
-    );
-    const image = popup?.image ?? null;
-    const title = popup?.title ?? "Untitled memorial";
-
-    const existing = recordsByItemId.get(itemId);
-    if (existing) {
-      if (!existing.image && image) existing.image = image;
-      if (!existing.label && label) existing.label = label;
-      continue;
-    }
-
-    recordsByItemId.set(itemId, {
-      id: itemId,
-      title,
-      description: null,
-      lat,
-      lng,
-      classification: null,
-      types: [],
-      type: null,
-      contexts: [],
-      scope: null,
-      periods: [],
-      temporal: null,
-      spatial: null,
-      place: null,
-      label,
-      people: [],
-      image,
-      itemUrl: `${WAYBACK_ITEM_PREFIX}/${itemId}`,
-    });
-  }
-
-  return [...recordsByItemId.values()];
-}
-
-async function fetchWaybackFallbackData(): Promise<LegaciesPayload> {
-  const response = await fetch(WAYBACK_MAP_URL, {
-    headers: {
-      Accept: "text/html",
-    },
-    signal: AbortSignal.timeout(WAYBACK_TIMEOUT_MS),
-  });
-
-  if (!response.ok) {
-    throw new Error(`Wayback fallback error: ${response.status}`);
-  }
-
-  const html = await response.text();
-  const normalized = parseWaybackMapHtml(html);
-  if (normalized.length === 0) {
-    throw new Error("Wayback map snapshot contained no valid markers");
-  }
-
-  return buildPayload(normalized, normalized.length, {
-    source: "archive",
-    archiveDate: WAYBACK_ARCHIVE_DATE,
-    archiveUrl: `https://web.archive.org/web/${WAYBACK_TIMESTAMP}/https://locatinglegacies.org/s/hub/page/map`,
-  });
-}
-
-type LiveSource = (typeof LIVE_SOURCES)[number];
-const PAGE_ATTEMPTS = 2;
-
 /**
- * One page, from whichever source answers: the clean /api/ URL first, then the
- * /index.php/api/ form, each tried twice. A hiccup on one page no longer throws
- * away the pages that already loaded.
+ * Crawls every page from the Omeka API, one request at a time. Throws (naming
+ * each failed request) if any page cannot be read or the crawl comes back
+ * short, so a partial crawl is never mistaken for the full collection.
  */
-async function fetchPageFromAnySource(page: number, perPage: number, preferred?: LiveSource) {
-  const order = preferred ? [preferred, ...LIVE_SOURCES.filter((s) => s !== preferred)] : [...LIVE_SOURCES];
-  const failures: string[] = [];
-  for (let attempt = 1; attempt <= PAGE_ATTEMPTS; attempt++) {
-    for (const source of order) {
-      try {
-        return { source, ...(await fetchPage(source.apiRoot, page, perPage)) };
-      } catch (error) {
-        failures.push(`${source.apiRoot} page ${page}: ${error instanceof Error ? error.message : String(error)}`);
-      }
-    }
-  }
-  throw new Error(failures.join("; "));
-}
+export async function fetchLiveLegaciesData(options: FetchOptions = {}): Promise<LegaciesPayload> {
+  const opts = { ...RUNTIME_FETCH, ...options };
+  const deadline = Date.now() + opts.deadlineMs;
+  const items = new Map<number, UpstreamItem>();
 
-/** Live data only: throws (naming each failure) instead of using the archive. */
-export async function fetchLiveLegaciesData(): Promise<LegaciesPayload> {
-  const perPage = 100;
-  const records: UpstreamItem[] = [];
-
-  const firstPage = await fetchPageFromAnySource(1, perPage);
-  const source = firstPage.source;
-  const totalResults = firstPage.totalResults;
-  records.push(...firstPage.items);
-
-  const totalPages = Math.ceil(totalResults / perPage);
+  const first = await fetchPageWithRetry(PRIMARY_SOURCE, 1, opts, deadline);
+  const { source, totalResults } = first;
+  const totalPages = Math.max(1, Math.ceil(totalResults / PER_PAGE));
   if (totalPages > MAX_PAGES) {
     throw new Error(`Upstream page count ${totalPages} exceeds safety limit ${MAX_PAGES}`);
   }
 
-  for (let page = 2; page <= totalPages; page += PAGE_BATCH_SIZE) {
-    const batchEnd = Math.min(totalPages, page + PAGE_BATCH_SIZE - 1);
-    const batch = await Promise.all(
-      Array.from({ length: batchEnd - page + 1 }, (_, index) =>
-        fetchPageFromAnySource(page + index, perPage, source),
-      ),
-    );
-    for (const result of batch) records.push(...result.items);
-  }
-
-  const normalized = records
-    .map((item) => normalizeRecord(item, source.siteItemUrl))
-    .filter((entry): entry is NonNullable<typeof entry> => Boolean(entry));
-
-  return buildPayload(normalized, totalResults, { source: "live" });
-}
-
-async function fetchLegaciesData(): Promise<LegaciesPayload> {
-  try {
-    return await fetchLiveLegaciesData();
-  } catch (liveError) {
-    console.warn(`[legacies] live API unavailable (${liveError instanceof Error ? liveError.message : liveError}); using the archive`);
-    try {
-      return await fetchWaybackFallbackData();
-    } catch {
-      throw liveError;
+  const add = (list: UpstreamItem[]) => {
+    for (const item of list) {
+      const id = parseRecordId(item?.["o:id"]);
+      if (id != null && !items.has(id)) items.set(id, item);
     }
+  };
+  add(first.items);
+
+  for (let page = 2; page <= totalPages; page++) {
+    const result = await fetchPageWithRetry(source, page, opts, deadline);
+    add(result.items);
   }
+
+  if (totalResults > 0 && items.size < totalResults * 0.95) {
+    throw new Error(`Upstream returned ${items.size} of ${totalResults} items`);
+  }
+
+  const normalized = [...items.values()]
+    .map((item) => normalizeRecord(item, source.siteItemUrl))
+    .filter((entry): entry is LegaciesRecord => Boolean(entry));
+
+  if (totalResults > 0 && normalized.length === 0) {
+    throw new Error("Upstream returned no mappable records");
+  }
+
+  return buildPayload(normalized, totalResults);
 }
 
-async function getCachedPayload() {
-  const now = Date.now();
-  if (cachedPayload && now < cacheExpiresAt) {
-    return cachedPayload;
+export function isValidPayload(value: unknown): value is LegaciesPayload {
+  const payload = value as LegaciesPayload | null;
+  return (
+    Boolean(payload) &&
+    typeof payload!.meta?.fetchedAt === "string" &&
+    Array.isArray(payload!.records) &&
+    payload!.records.length > 0 &&
+    payload!.records.every((r) => Number.isSafeInteger(r?.id) && Number.isFinite(r?.lat) && Number.isFinite(r?.lng))
+  );
+}
+
+/* ── Last-known-good copy ─────────────────────────────
+   1. In memory: the newest good crawl this instance has made.
+   2. The build-time snapshot (public/data/legacies.json), read from the
+      function bundle, or from the site's own CDN if it isn't bundled.
+   Visitors are answered from these immediately; a live crawl runs in the
+   background (kept alive with the platform's waitUntil) and replaces them.
+   Only when no copy exists at all does a request wait on the live crawl.
+   ───────────────────────────────────────────────────── */
+
+let lastGood: LegaciesPayload | null = null;
+let freshUntil = 0;
+let nextRefreshAt = 0;
+let refreshing: Promise<LegaciesPayload> | null = null;
+let snapshotLoad: Promise<LegaciesPayload | null> | null = null;
+let snapshotOverride: { value: LegaciesPayload | null } | null = null;
+let fetchOptions: FetchOptions = {};
+
+async function readSnapshot(origin?: string): Promise<LegaciesPayload | null> {
+  if (snapshotOverride) return snapshotOverride.value;
+
+  for (const path of [join(process.cwd(), SNAPSHOT_PATH), join(import.meta.dir ?? ".", "..", SNAPSHOT_PATH)]) {
+    try {
+      const parsed = JSON.parse(await readFile(path, "utf8"));
+      if (isValidPayload(parsed)) return parsed;
+    } catch {}
   }
 
-  if (inFlightPayload) {
-    return inFlightPayload;
+  if (origin) {
+    try {
+      const response = await fetch(new URL("/data/legacies.json", origin), {
+        signal: AbortSignal.timeout(5_000),
+      });
+      if (response.ok) {
+        const parsed = await response.json();
+        if (isValidPayload(parsed)) return parsed;
+      }
+    } catch {}
   }
 
-  inFlightPayload = fetchLegaciesData()
+  return null;
+}
+
+function loadSnapshot(origin?: string) {
+  snapshotLoad ??= readSnapshot(origin).then((snapshot) => {
+    if (!snapshot) snapshotLoad = null; // try again on a later request
+    return snapshot;
+  });
+  return snapshotLoad;
+}
+
+function adopt(payload: LegaciesPayload) {
+  if (lastGood && Date.parse(payload.meta.fetchedAt) <= Date.parse(lastGood.meta.fetchedAt)) return;
+  lastGood = payload;
+  freshUntil = Date.parse(payload.meta.fetchedAt) + FRESH_TTL_MS;
+}
+
+function keepAlive(promise: Promise<unknown>) {
+  const context = (globalThis as any)[Symbol.for("@vercel/request-context")]?.get?.();
+  context?.waitUntil?.(promise.catch(() => {}));
+}
+
+function refresh(): Promise<LegaciesPayload> {
+  refreshing ??= fetchLiveLegaciesData(fetchOptions)
     .then((payload) => {
-      cachedPayload = payload;
-      // Retry the live API soon if all we have is the archive
-      cacheExpiresAt = Date.now() + (payload.meta.source === "live" ? CACHE_TTL_MS : 60_000);
+      if (lastGood && payload.records.length < lastGood.records.length * MIN_RETAINED_RATIO) {
+        throw new Error(
+          `Live crawl returned ${payload.records.length} records; holding ${lastGood.records.length}`,
+        );
+      }
+      lastGood = payload;
+      freshUntil = Date.now() + FRESH_TTL_MS;
+      nextRefreshAt = 0;
       return payload;
     })
+    .catch((error) => {
+      nextRefreshAt = Date.now() + REFRESH_BACKOFF_MS * (0.5 + Math.random());
+      console.warn(`[legacies] live refresh failed: ${error instanceof Error ? error.message : error}`);
+      throw error;
+    })
     .finally(() => {
-      inFlightPayload = null;
+      refreshing = null;
     });
-
-  return inFlightPayload;
+  return refreshing;
 }
 
-/** Shared by the API route, the SEO pages and the build-time snapshot. */
-export const getLegaciesPayload = getCachedPayload;
+async function resolvePayload(origin?: string): Promise<{ payload: LegaciesPayload; fresh: boolean }> {
+  if (lastGood && Date.now() < freshUntil) return { payload: lastGood, fresh: true };
 
-export function __resetCacheForTests() {
-  cachedPayload = null;
-  cacheExpiresAt = 0;
-  inFlightPayload = null;
+  if (!lastGood) {
+    const snapshot = await loadSnapshot(origin);
+    if (snapshot) adopt(snapshot);
+    if (lastGood && Date.now() < freshUntil) return { payload: lastGood, fresh: true };
+  }
+
+  if (lastGood) {
+    if (!refreshing && Date.now() >= nextRefreshAt) keepAlive(refresh().catch(() => {}));
+    return { payload: lastGood, fresh: false };
+  }
+
+  return { payload: await refresh(), fresh: true };
+}
+
+/** Shared by the API route and the SEO pages. */
+export async function getLegaciesPayload(origin?: string): Promise<LegaciesPayload> {
+  return (await resolvePayload(origin)).payload;
+}
+
+export function __resetCacheForTests(
+  config: { snapshot?: LegaciesPayload | null; fetch?: FetchOptions } = {},
+) {
+  lastGood = null;
+  freshUntil = 0;
+  nextRefreshAt = 0;
+  refreshing = null;
+  snapshotLoad = null;
+  snapshotOverride = { value: config.snapshot ?? null };
+  fetchOptions = config.fetch ?? {};
+}
+
+export function __waitForRefreshForTests() {
+  return refreshing?.catch(() => {}) ?? Promise.resolve();
 }
 
 export default {
@@ -467,17 +488,14 @@ export default {
     }
 
     try {
-      const payload = await getCachedPayload();
-      const isLive = payload.meta.source === "live";
+      const { payload, fresh } = await resolvePayload(url.origin);
 
       return Response.json(payload, {
         headers: {
-          // Live data: serve from the CDN for 15 min, then keep serving the stale copy
-          // (instantly) for up to a week while one background request refreshes it.
-          // Archive fallback: cache only briefly, so live data replaces it quickly.
-          "Cache-Control": isLive
-            ? `public, max-age=60, s-maxage=${CACHE_TTL_SECONDS}, stale-while-revalidate=${STALE_WHILE_REVALIDATE_SECONDS}`
-            : "public, max-age=0, s-maxage=60",
+          // Fresh: the CDN serves it for 15 minutes. Either way the CDN keeps
+          // serving its copy instantly for a week while one background request
+          // revalidates; a copy awaiting a live refresh is rechecked after a minute.
+          "Cache-Control": `public, max-age=60, s-maxage=${fresh ? FRESH_TTL_SECONDS : 60}, stale-while-revalidate=${STALE_WHILE_REVALIDATE_SECONDS}`,
         },
       });
     } catch (error) {
@@ -486,7 +504,7 @@ export default {
           error: "Failed to fetch Locating Legacies data.",
           detail: error instanceof Error ? error.message : "Unknown error",
         },
-        { status: 502 },
+        { status: 502, headers: { "Cache-Control": "no-store" } },
       );
     }
   },
