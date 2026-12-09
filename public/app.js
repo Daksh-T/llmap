@@ -1,4 +1,5 @@
 import { createMapLibreEngine } from "/js/map-maplibre.js";
+import { buildLayout, proximityOrder, stackDisplayPosition } from "/js/layout.js";
 
 /* ─────────────────────────────────────────────────────────
    LOCATING LEGACIES ATLAS
@@ -41,7 +42,6 @@ async function createEngine() {
     hoverTooltips: hoverMQ.matches,
     cartoApiKey: config.cartoApiKey || "",
     onMarkerClick: handleMarkerClick,
-    onZoom: handleMapZoom,
     onMoveStart: () => setMapMoving(true),
     onMoveEnd: () => {
       setMapMoving(false);
@@ -65,6 +65,7 @@ const state = {
   records: [],
   filtered: [],
   selectedId: null,
+  markerStacks: [],
   markerGroups: [],
   loaded: false,
 };
@@ -306,126 +307,17 @@ document.addEventListener("keydown", (event) => {
    MAP MARKERS  (proximity-grouped stacks with cycling)
    ═══════════════════════════════════════════════════════ */
 
-// On the map, memorials share a stack while they would overlap on screen:
-// zooming in on a cemetery or quad spreads them onto their own coordinates,
-// and zooming out gathers a campus into one ring.
-const STACK_OVERLAP_PX = 16;
-// …but never wider than a town, so neighbouring colleges stay apart
-const MAX_STACK_DEGREES = 0.05;
+// Stacks and campuses are fixed by real distance (see js/layout.js), so the
+// map never regroups as it zooms; markers glide and grow instead.
 
-// Longitude degrees per screen pixel at a zoom (512px tiles)
-function stackThreshold(zoom) {
-  return Math.min(MAX_STACK_DEGREES, (STACK_OVERLAP_PX * 360) / (512 * 2 ** zoom));
+function stackOf(rec) {
+  return state.markerStacks.find((s) => s.members.includes(rec)) ?? null;
 }
 
-// Distance in screen terms (longitude degrees): in Mercator a degree of
-// latitude spans 1/cos(lat) more pixels than a degree of longitude
-function stackDistance(a, b) {
-  const latA = Number(a.lat), latB = Number(b.lat);
-  const cos = Math.cos(((latA + latB) * Math.PI) / 360);
-  return Math.max(Math.abs(latA - latB) / cos, Math.abs(Number(a.lng) - Number(b.lng)));
-}
-
-/*
- * The index order: the leaf order of a single-linkage tree over stackDistance.
- * Every stack the map can form at any zoom is a cluster of that tree, so it
- * is one unbroken run of the list, and stepping through a stack walks down it.
- */
-function proximityOrder(records) {
-  const n = records.length;
-  if (n < 3) return records.slice();
-  // Prim's minimum spanning tree; its edges, shortest first, build the tree
-  const inTree = new Uint8Array(n);
-  const best = new Float64Array(n).fill(Infinity);
-  const from = new Int32Array(n).fill(-1);
-  const edges = [];
-  best[0] = 0;
-  for (let k = 0; k < n; k++) {
-    let u = -1;
-    for (let i = 0; i < n; i++) if (!inTree[i] && (u < 0 || best[i] < best[u])) u = i;
-    inTree[u] = 1;
-    if (from[u] >= 0) edges.push([best[u], from[u], u]);
-    for (let v = 0; v < n; v++) {
-      if (inTree[v]) continue;
-      const d = stackDistance(records[u], records[v]);
-      if (d < best[v]) { best[v] = d; from[v] = u; }
-    }
-  }
-  edges.sort((x, y) => x[0] - y[0]);
-
-  const parent = records.map((_, i) => i);
-  const find = (i) => (parent[i] === i ? i : (parent[i] = find(parent[i])));
-  const runs = records.map((_, i) => [i]);
-  const gap = (i, j) => stackDistance(records[i], records[j]);
-  for (const [, u, v] of edges) {
-    const ru = find(u), rv = find(v);
-    let left = runs[ru], right = runs[rv];
-    // Of the ways to join the two runs, keep the one whose seam is shortest
-    if (gap(left[0], right[0]) < gap(left[left.length - 1], right[0])) left = left.reverse();
-    if (gap(left[left.length - 1], right[right.length - 1]) < gap(left[left.length - 1], right[0])) right = right.reverse();
-    parent[rv] = ru;
-    runs[ru] = left.concat(right);
-    runs[rv] = null;
-  }
-  return runs[find(0)].map((i) => records[i]);
-}
-
-// Groups keep the order of `records`, so a stack cycles in index order
-function groupRecordsByProximity(records, threshold) {
-  const groups = [];
-  const assigned = new Set();
-
-  for (const rec of records) {
-    if (assigned.has(rec.id)) continue;
-    const group = [rec];
-    assigned.add(rec.id);
-
-    // Keep scanning: each newly added member can pull in more neighbours
-    for (let gi = 0; gi < group.length; gi++) {
-      const member = group[gi];
-      for (const other of records) {
-        if (assigned.has(other.id)) continue;
-        if (stackDistance(member, other) < threshold) {
-          group.push(other);
-          assigned.add(other.id);
-        }
-      }
-    }
-
-    groups.push(group);
-  }
-
-  const index = new Map(records.map((r, i) => [r, i]));
-  for (const group of groups) group.sort((x, y) => index.get(x) - index.get(y));
-  return groups;
-}
-
-/*
- * A stack sits at one fixed point (the mean of its members), whichever
- * memorial in it is selected. Drawing it at the selected record's own
- * coordinates made the marker hop a few metres on every tap.
- */
-const _stackPos = new WeakMap();
-function stackPosition(records) {
-  let pos = _stackPos.get(records);
-  if (!pos) {
-    let lat = 0, lng = 0;
-    for (const r of records) { lat += Number(r.lat); lng += Number(r.lng); }
-    pos = { lat: lat / records.length, lng: lng / records.length };
-    _stackPos.set(records, pos);
-  }
-  return pos;
-}
-
-// Where a record is drawn at a zoom (default: the current one); stacks
-// regroup with zoom, so a camera move must aim at where it will end up
-function displayPosition(rec, zoom) {
-  const threshold = zoom == null ? markerThreshold : stackThreshold(Math.floor(zoom * 2) / 2);
-  const groups = threshold === markerThreshold
-    ? state.markerGroups
-    : groupRecordsByProximity(state.filtered, threshold);
-  const group = groups.find((g) => g.includes(rec));
-  return group ? stackPosition(group) : { lat: Number(rec.lat), lng: Number(rec.lng) };
+// Where a record is drawn at a zoom (default: the current one)
+function displayPosition(rec, zoom = engine?.getZoom() ?? 16) {
+  const stack = stackOf(rec);
+  return stack ? stackDisplayPosition(stack, zoom) : { lat: Number(rec.lat), lng: Number(rec.lng) };
 }
 
 function getMarkerBaseRecord(records) {
@@ -436,11 +328,9 @@ function markerDescriptor(records, gi) {
   const base = getMarkerBaseRecord(records);
   const active = records.some((rec) => rec.id === state.selectedId);
   const size = records.length === 1 ? (active ? 20 : 14) : (active ? 17 : 13);
-  const pos = stackPosition(records);
   return {
     gi,
-    lat: pos.lat,
-    lng: pos.lng,
+    stack: state.markerStacks[gi],
     color: typeColor(base.type),
     // One ring segment per memorial, in cycling order, so a tap visibly advances the lit one
     ring: records.length > 1 ? records.map((r) => typeColor(r.type)) : null,
@@ -480,13 +370,6 @@ function handleMarkerClick(gi) {
   selectRecord(next.id, { pan: alreadyHere ? "if-hidden" : true });
 }
 
-function handleMapZoom(zoom) {
-  const next = stackThreshold(Math.floor(zoom * 2) / 2);
-  if (next === markerThreshold) return;
-  markerThreshold = next;
-  rebuildMarkers();
-}
-
 function renderMarkers() {
   engine?.setMarkers(state.markerGroups.map(markerDescriptor));
 }
@@ -516,10 +399,9 @@ function fitToRecords(records, { animate = true } = {}) {
   });
 }
 
-let markerThreshold = stackThreshold(3.5);
-
 function rebuildMarkers(fitView = false) {
-  state.markerGroups = groupRecordsByProximity(state.filtered, markerThreshold);
+  state.markerStacks = buildLayout(state.filtered);
+  state.markerGroups = state.markerStacks.map((s) => s.members);
   renderMarkers();
   if (fitView) fitToRecords(state.filtered);
 }
