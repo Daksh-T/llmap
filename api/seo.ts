@@ -51,6 +51,11 @@ function truncate(text: string, max: number) {
   return `${cut.slice(0, Math.max(cut.lastIndexOf(" "), max - 20)).trimEnd()}…`;
 }
 
+// Source titles sometimes end in a full stop ("Portrait of X."), which reads oddly in a tab or result.
+function cleanTitle(title: string) {
+  return title.trim().replace(/(?<![A-Z]\.[A-Z]|\b[A-Z]|\b(?:Jr|Sr|St|Dr|Mr|Mrs|Ms|Rev|Inc|Co|Ave))\.$/, "").trim();
+}
+
 function institutionName(spatial: string | null) {
   return spatial ? spatial.split(";")[0].trim() : null;
 }
@@ -99,8 +104,12 @@ function layout({
 <meta property="og:description" content="${esc(description)}" />
 <meta property="og:url" content="${esc(canonical)}" />
 <meta property="og:image" content="${esc(image || new URL("/og-image.jpg", canonical).toString())}" />
+<meta property="og:image:alt" content="${esc(image ? `Photograph: ${title.split(" | ")[0]}` : `${SITE_NAME}: a map of memorials across U.S. campuses`)}" />
+<meta property="og:locale" content="en_US" />
 <meta name="twitter:card" content="${image ? "summary" : "summary_large_image"}" />
 <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+<link rel="icon" href="/favicon.ico" sizes="48x48" />
+<link rel="icon" href="/icon-192.png" sizes="192x192" type="image/png" />
 <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
 <link rel="stylesheet" href="/fonts/fonts.css" />
 <link rel="stylesheet" href="/page.css" />
@@ -233,7 +242,7 @@ function indexPage(base: string, records: Rec[]) {
   }
   const sorted = [...groups.entries()].sort((a, b) => a[0].localeCompare(b[0]));
   const canonical = `${base}/memorials`;
-  const description = `Every one of the ${records.length} mapped memorials, markers and sites acknowledging slavery's legacies at ${groups.size} U.S. colleges and universities.`;
+  const description = `Browse all ${records.length} memorials, markers and named buildings acknowledging slavery's legacies at ${groups.size} U.S. colleges and universities, by school.`;
 
   const body = `
 <h1>All mapped memorials</h1>
@@ -276,7 +285,7 @@ ${sorted
         name: "All mapped memorials",
         url: canonical,
         description,
-        isPartOf: { "@type": "WebSite", name: SITE_NAME, url: `${base}/` },
+        isPartOf: { "@type": "WebSite", "@id": `${base}/#website`, name: SITE_NAME, url: `${base}/` },
         mainEntity: {
           "@type": "ItemList",
           numberOfItems: records.length,
@@ -296,6 +305,7 @@ ${sorted
 
 function itemPage(base: string, rec: Rec) {
   const canonical = `${base}/memorials/${rec.id}`;
+  const name = cleanTitle(rec.title);
   const inst = institutionName(rec.spatial);
   const place = placeOf(rec);
   const types = rec.types?.length ? rec.types : rec.type ? [rec.type] : [];
@@ -303,10 +313,10 @@ function itemPage(base: string, rec: Rec) {
   const contexts = rec.contexts?.length ? rec.contexts : rec.scope ? [rec.scope] : [];
   const description = truncate(
     rec.description ||
-      `${rec.title}${types.length ? ` — ${types.join(", ").toLowerCase()}` : ""}${inst ? ` at ${inst}` : ""}, part of the Locating Slavery's Legacies project.`,
+      `${name}${types.length ? ` — ${types.join(", ").toLowerCase()}` : ""}${inst ? ` at ${inst}` : ""}, part of the Locating Slavery's Legacies project.`,
     158,
   );
-  const title = `${rec.title}${inst ? ` — ${inst}` : ""} | ${SITE_NAME}`;
+  const title = `${name}${inst ? ` — ${inst}` : ""} | ${SITE_NAME}`;
 
   const details = [
     ["Location", place],
@@ -319,11 +329,11 @@ function itemPage(base: string, rec: Rec) {
 
   const body = `
 <nav class="crumbs" aria-label="Breadcrumb">
-  <ol><li><a href="/">Map</a></li><li><a href="/memorials">All memorials</a></li><li aria-current="page">${esc(rec.title)}</li></ol>
+  <ol><li><a href="/">Map</a></li><li><a href="/memorials">All memorials</a></li><li aria-current="page">${esc(name)}</li></ol>
 </nav>
 <article class="memorial">
-  <h1>${esc(rec.title)}</h1>
-  ${rec.image ? `<figure><img src="${esc(rec.image)}" alt="Photograph: ${esc(rec.title)}" loading="eager" decoding="async" /></figure>` : ""}
+  <h1>${esc(name)}</h1>
+  ${rec.image ? `<figure><img src="${esc(rec.image)}" alt="Photograph: ${esc(name)}" loading="eager" decoding="async" /></figure>` : ""}
   <p class="desc">${esc(rec.description || "No public description was provided in the source record.")}</p>
   <dl class="details">
     ${details.map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join("")}
@@ -341,12 +351,13 @@ function itemPage(base: string, rec: Rec) {
       {
         "@type": "LandmarksOrHistoricalBuildings",
         "@id": `${canonical}#place`,
-        name: rec.title,
+        name: name,
         url: canonical,
         description: rec.description || description,
         ...(rec.image ? { image: rec.image } : {}),
         geo: { "@type": "GeoCoordinates", latitude: rec.lat, longitude: rec.lng },
         hasMap: `${base}/?id=${rec.id}`,
+        subjectOf: { "@type": "WebPage", url: canonical, isPartOf: { "@type": "WebSite", "@id": `${base}/#website`, name: SITE_NAME, url: `${base}/` } },
         ...(rec.modified ? { dateModified: rec.modified } : {}),
         sameAs: rec.itemUrl,
         ...(inst
@@ -368,7 +379,7 @@ function itemPage(base: string, rec: Rec) {
         itemListElement: [
           { "@type": "ListItem", position: 1, name: "Map", item: `${base}/` },
           { "@type": "ListItem", position: 2, name: "All memorials", item: `${base}/memorials` },
-          { "@type": "ListItem", position: 3, name: rec.title, item: canonical },
+          { "@type": "ListItem", position: 3, name: name, item: canonical },
         ],
       },
     ],
