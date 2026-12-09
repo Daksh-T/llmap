@@ -78,15 +78,15 @@ const HIT_LAYER = "atlas-hit";
 /*
  * A stack of memorials wears a ring split into one segment per memorial, in
  * the order taps cycle through them, starting at twelve o'clock. Bigger
- * stacks get a wider ring with finer segments (log-scaled, so 27 still reads
- * busier than 9). Once a stack is selected, its current segment is lit and
+ * stacks get a wider, thicker ring with finer segments (log-scaled, so 80
+ * still reads busier than 9). Once a stack is selected, its current segment is lit and
  * the rest dim, so each tap visibly steps the light round.
  */
 const MAX_SEGMENTS = 36;
 
 function ringGeometry(count, coreSize) {
-  const thickness = count <= 6 ? 3 : count <= 16 ? 2.5 : 2;
-  const radius = coreSize / 2 + 2 + 2.5 + thickness / 2 + 1.1 * Math.log2(count);
+  const thickness = 2.5 + Math.min(2.5, Math.log2(count) / 2.5);
+  const radius = coreSize / 2 + 2 + 2.5 + thickness / 2 + 1.4 * Math.log2(count);
   return { thickness, radius, outer: radius + thickness / 2 + 2 };
 }
 
@@ -300,8 +300,8 @@ export async function createMapLibreEngine(container, options) {
         "icon-allow-overlap": true,
         "icon-ignore-placement": true,
         "symbol-sort-key": sortKey,
-        // Stacks crowd each other at overview zooms; shrink their rings there
-        "icon-size": ["interpolate", ["linear"], ["zoom"], 4, 0.6, 9, 0.85, 12, 1],
+        // A touch smaller at overview zooms, where campuses sit close together
+        "icon-size": ["interpolate", ["linear"], ["zoom"], 4, 0.85, 10, 1],
       },
       paint: {
         "icon-opacity": ["case", ["boolean", ["feature-state", "hover"], false], 1, 0.88],
