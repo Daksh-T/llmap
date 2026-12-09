@@ -12,6 +12,7 @@
   "rewrites": [
     { "source": "/robots.txt", "destination": "/api/seo?r=robots" },
     { "source": "/sitemap.xml", "destination": "/api/seo?r=sitemap" },
+    { "source": "/llms.txt", "destination": "/api/seo?r=llms" },
     { "source": "/memorials", "destination": "/api/seo?r=index" },
     { "source": "/memorials/:id(\\d+)", "destination": "/api/seo?r=item&id=:id" }
   ],
@@ -23,6 +24,10 @@
     {
       "source": "/vendor/(.*)",
       "headers": [{ "key": "Cache-Control", "value": "public, max-age=86400, stale-while-revalidate=604800" }]
+    },
+    {
+      "source": "/(api/legacies|api/config|data/.*)",
+      "headers": [{ "key": "X-Robots-Tag", "value": "noindex" }]
     },
     {
       "source": "/(.*)",

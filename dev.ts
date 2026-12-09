@@ -5,7 +5,7 @@
  * Routes:
  *   /api/config    → api/config.ts handler
  *   /api/legacies  → api/legacies.ts handler
- *   /robots.txt, /sitemap.xml, /memorials, /memorials/:id → api/seo.ts
+ *   /robots.txt, /sitemap.xml, /llms.txt, /memorials, /memorials/:id → api/seo.ts
  *   /*             → public/ static files
  */
 
@@ -61,6 +61,7 @@ Bun.serve({
     const seoRoute =
       path === "/robots.txt" ? "r=robots"
       : path === "/sitemap.xml" ? "r=sitemap"
+      : path === "/llms.txt" ? "r=llms"
       : path === "/memorials" ? "r=index"
       : /^\/memorials\/\d+$/.test(path) ? `r=item&id=${path.split("/").pop()}`
       : null;

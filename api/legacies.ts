@@ -69,6 +69,8 @@ type LegaciesRecord = {
   people: string[];
   image: string | null;
   itemUrl: string;
+  /** Last edit in the source collection (ISO 8601); absent in older snapshots. */
+  modified?: string | null;
 };
 
 export type LegaciesPayload = {
@@ -220,6 +222,12 @@ async function fetchPageWithRetry(
   throw new Error(failures.join("; "));
 }
 
+function parseIsoDate(value: unknown) {
+  if (typeof value !== "string") return null;
+  const time = Date.parse(value);
+  return Number.isFinite(time) ? new Date(time).toISOString() : null;
+}
+
 function normalizeRecord(item: UpstreamItem, siteItemUrl: string): LegaciesRecord | null {
   const id = parseRecordId(item["o:id"]);
   if (id == null) return null;
@@ -269,6 +277,7 @@ function normalizeRecord(item: UpstreamItem, siteItemUrl: string): LegaciesRecor
       item["thumbnail_display_urls"]?.square ??
       null,
     itemUrl: `${siteItemUrl}/${id}`,
+    modified: parseIsoDate(item["o:modified"]?.["@value"] ?? item["o:created"]?.["@value"]),
   };
 }
 

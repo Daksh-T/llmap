@@ -5,6 +5,7 @@
  *
  *   /robots.txt          → ?r=robots
  *   /sitemap.xml         → ?r=sitemap
+ *   /llms.txt            → ?r=llms    (plain-text guide for AI crawlers and agents)
  *   /memorials           → ?r=index   (every memorial, grouped by institution)
  *   /memorials/:id       → ?r=item    (one memorial, with structured data)
  *
@@ -143,19 +144,27 @@ function robots(base: string) {
 
 /* ── sitemap.xml ────────────────────────────────────── */
 
-function sitemap(base: string, records: Rec[], lastmod: string) {
-  const day = lastmod.slice(0, 10);
+function latest(records: Rec[], fallback: string) {
+  let max = "";
+  for (const r of records) if (r.modified && r.modified > max) max = r.modified;
+  return max || fallback;
+}
+
+function sitemap(base: string, records: Rec[], fetchedAt: string) {
+  // lastmod is each memorial's real edit date in the source collection, so
+  // crawlers only revisit pages that changed. Older snapshots lack it; omit then.
+  const newest = latest(records, fetchedAt);
   const urls = [
-    { loc: `${base}/`, priority: "1.0" },
-    { loc: `${base}/memorials`, priority: "0.8" },
-    ...records.map((r) => ({ loc: `${base}/memorials/${r.id}`, priority: "0.6", image: r.image, title: r.title })),
+    { loc: `${base}/`, lastmod: newest },
+    { loc: `${base}/memorials`, lastmod: newest },
+    ...records.map((r) => ({ loc: `${base}/memorials/${r.id}`, lastmod: r.modified, image: r.image })),
   ];
   const body = `<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">
 ${urls
   .map(
-    (u: any) =>
-      `  <url><loc>${esc(u.loc)}</loc><lastmod>${day}</lastmod><priority>${u.priority}</priority>${
+    (u: { loc: string; lastmod?: string | null; image?: string | null }) =>
+      `  <url><loc>${esc(u.loc)}</loc>${u.lastmod ? `<lastmod>${u.lastmod.slice(0, 10)}</lastmod>` : ""}${
         u.image ? `<image:image><image:loc>${esc(u.image)}</image:loc></image:image>` : ""
       }</url>`,
   )
@@ -164,6 +173,52 @@ ${urls
 `;
   return new Response(body, {
     headers: { "content-type": "application/xml; charset=utf-8", "Cache-Control": CACHE },
+  });
+}
+
+/* ── llms.txt (https://llmstxt.org) ─────────────────── */
+
+function md(text: string) {
+  return text.replace(/([\\\[\]])/g, "\\$1").replace(/\s+/g, " ").trim();
+}
+
+function llms(base: string, records: Rec[]) {
+  const groups = new Map<string, Rec[]>();
+  for (const r of records) {
+    const key = institutionName(r.spatial) || "Other locations";
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key)!.push(r);
+  }
+  const sections = [...groups.entries()]
+    .sort((a, b) => a[0].localeCompare(b[0]))
+    .map(
+      ([name, list]) =>
+        `### ${md(name)}\n\n${list
+          .sort((a, b) => a.title.localeCompare(b.title))
+          .map((r) => `- [${md(r.title)}](${base}/memorials/${r.id})${r.type ? `: ${md(r.type)}` : ""}`)
+          .join("\n")}`,
+    )
+    .join("\n\n");
+
+  const body = `# ${SITE_NAME}
+
+> An interactive map of ${records.length} memorials, markers, buildings and landscapes that acknowledge slavery and its legacies at ${groups.size} U.S. colleges and universities. Data comes from the Locating Slavery's Legacies project (https://locatinglegacies.org/).
+
+Each memorial has a server-rendered page with its description, location, type, period, the people it memorializes, and schema.org structured data. The map at ${base}/ needs JavaScript; the pages below do not.
+
+## Pages
+
+- [Interactive map](${base}/): the atlas itself. Deep links: \`/?id=<memorial id>\`, \`/?q=<search>\`, \`/?type=<memorial type>\`
+- [All memorials](${base}/memorials): every memorial as plain HTML, grouped by institution
+- [Sitemap](${base}/sitemap.xml)
+- [Source project: Locating Slavery's Legacies](https://locatinglegacies.org/)
+
+## Memorials by institution
+
+${sections}
+`;
+  return new Response(body, {
+    headers: { "content-type": "text/markdown; charset=utf-8", "Cache-Control": CACHE },
   });
 }
 
@@ -292,6 +347,7 @@ function itemPage(base: string, rec: Rec) {
         ...(rec.image ? { image: rec.image } : {}),
         geo: { "@type": "GeoCoordinates", latitude: rec.lat, longitude: rec.lng },
         hasMap: `${base}/?id=${rec.id}`,
+        ...(rec.modified ? { dateModified: rec.modified } : {}),
         sameAs: rec.itemUrl,
         ...(inst
           ? {
@@ -355,6 +411,8 @@ export default {
     switch (route) {
       case "sitemap":
         return sitemap(base, payload.records, payload.meta.fetchedAt);
+      case "llms":
+        return llms(base, payload.records);
       case "index":
         return indexPage(base, payload.records);
       case "item": {

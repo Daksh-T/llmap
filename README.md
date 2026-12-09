@@ -13,7 +13,7 @@ bun run dev
 
 - `public/` for static assets
 - `/api/legacies`, `/api/config` for the data and runtime config
-- `/robots.txt`, `/sitemap.xml`, `/memorials`, `/memorials/:id` → `api/seo.ts`
+- `/robots.txt`, `/sitemap.xml`, `/llms.txt`, `/memorials`, `/memorials/:id` → `api/seo.ts`
 
 Run the tests with `bun test`.
 
@@ -38,7 +38,9 @@ Points of interest, road shields, airports, peaks, ski runs, footpaths and one-w
 ## Search engines
 
 - Every memorial has a server-rendered page at `/memorials/:id` with a canonical URL, Open Graph tags and schema.org structured data (`LandmarksOrHistoricalBuildings`, `BreadcrumbList`). `/memorials` lists them all, grouped by institution.
-- `/sitemap.xml` (with image entries) and `/robots.txt` are generated from live data.
+- `/sitemap.xml` (with image entries and each memorial's real edit date as `lastmod`) and `/robots.txt` are generated from live data.
+- `/llms.txt` is a markdown guide for AI crawlers and agents (Exa, Firecrawl, ChatGPT, Claude…) that links every memorial page.
+- Raw data (`/api/legacies`, `/data/*`) is sent with `X-Robots-Tag: noindex`: crawlers can still fetch it to render the map, but it won't show up as a search result.
 - The atlas supports shareable deep links: `/?id=123`, `/?q=chapel`, `/?type=Marker`.
 - Set `SITE_URL` if the site moves to a custom domain; static tags in `public/index.html` currently point at `https://llmap-iota.vercel.app`.
 - After a deploy, run `bun run indexnow` to notify Bing (which also powers DuckDuckGo) and other IndexNow engines. For Google, submit `/sitemap.xml` once in Google Search Console; Bing Webmaster Tools can import that setup.

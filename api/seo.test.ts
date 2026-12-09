@@ -14,6 +14,7 @@ function upstreamItem(id: number, title: string) {
     "dcterms:description": [{ "@value": "A memorial description." }],
     "dcterms:type": [{ "@value": "Marker" }],
     "dcterms:spatial": [{ "@value": "Rhodes College; Memphis, Tennessee" }],
+    "o:modified": { "@value": `2023-0${id % 9 + 1}-05T00:22:42+00:00` },
   };
 }
 
@@ -54,6 +55,23 @@ describe("SEO routes", () => {
     expect(xml).toContain("<loc>https://llmap.example/</loc>");
     expect(xml).toContain("<loc>https://llmap.example/memorials/7</loc>");
     expect(xml).toContain("<loc>https://llmap.example/memorials/9</loc>");
+  });
+
+  it("uses each memorial's source edit date as lastmod", async () => {
+    const xml = await (await seo.fetch(req("r=sitemap"))).text();
+    expect(xml).toContain("<loc>https://llmap.example/memorials/7</loc><lastmod>2023-08-05</lastmod>");
+    expect(xml).toContain("<loc>https://llmap.example/memorials/9</loc><lastmod>2023-01-05</lastmod>");
+    expect(xml).toContain("<loc>https://llmap.example/</loc><lastmod>2023-08-05</lastmod>");
+    expect(xml).not.toContain("<priority>");
+  });
+
+  it("serves llms.txt listing every memorial as markdown", async () => {
+    const res = await seo.fetch(req("r=llms"));
+    expect(res.headers.get("content-type")).toContain("text/markdown");
+    const text = await res.text();
+    expect(text.startsWith("# Locating Legacies Atlas")).toBe(true);
+    expect(text).toContain("### Rhodes College");
+    expect(text).toContain("- [Hall <of> Names](https://llmap.example/memorials/7): Marker");
   });
 
   it("renders an escaped, indexable memorial page with structured data", async () => {
