@@ -41,6 +41,7 @@ async function createEngine() {
     hoverTooltips: hoverMQ.matches,
     cartoApiKey: config.cartoApiKey || "",
     onMarkerClick: handleMarkerClick,
+    onZoom: handleMapZoom,
     onMoveStart: () => setMapMoving(true),
     onMoveEnd: () => {
       setMapMoving(false);
@@ -307,8 +308,17 @@ document.addEventListener("keydown", (event) => {
 
 // ~55m at US latitudes — groups same-building/adjacent memorials
 const PROXIMITY_THRESHOLD = 0.0005;
+// On the map, memorials only share a stack while they would overlap on screen,
+// so zooming in on a cemetery or quad spreads them onto their own coordinates.
+const STACK_OVERLAP_PX = 16;
 
-function groupRecordsByProximity(records) {
+// Degrees of longitude per screen pixel at a zoom (512px tiles), capped at the
+// ledger's grouping so zooming out never merges more than it does
+function stackThreshold(zoom) {
+  return Math.min(PROXIMITY_THRESHOLD, (STACK_OVERLAP_PX * 360) / (512 * 2 ** zoom));
+}
+
+function groupRecordsByProximity(records, threshold = PROXIMITY_THRESHOLD) {
   const groups = [];
   const assigned = new Set();
 
@@ -322,9 +332,13 @@ function groupRecordsByProximity(records) {
       const member = group[gi];
       for (const other of records) {
         if (assigned.has(other.id)) continue;
+        // A degree of latitude spans more pixels than one of longitude (Mercator)
+        const latThreshold = threshold === PROXIMITY_THRESHOLD
+          ? threshold
+          : threshold * Math.cos((member.lat * Math.PI) / 180);
         if (
-          Math.abs(member.lat - other.lat) < PROXIMITY_THRESHOLD &&
-          Math.abs(member.lng - other.lng) < PROXIMITY_THRESHOLD
+          Math.abs(member.lat - other.lat) < latThreshold &&
+          Math.abs(member.lng - other.lng) < threshold
         ) {
           group.push(other);
           assigned.add(other.id);
@@ -368,18 +382,16 @@ function getMarkerBaseRecord(records) {
 function markerDescriptor(records, gi) {
   const base = getMarkerBaseRecord(records);
   const active = records.some((rec) => rec.id === state.selectedId);
-  const stackExtra = Math.min(records.length - 1, 8) * 1.5;
-  const size = records.length === 1
-    ? (active ? 20 : 14)
-    : Math.round((active ? 24 : 18) + stackExtra);
+  const size = records.length === 1 ? (active ? 20 : 14) : (active ? 17 : 13);
   const pos = stackPosition(records);
   return {
     gi,
     lat: pos.lat,
     lng: pos.lng,
     color: typeColor(base.type),
-    // Each echo uses the actual type colour of a different record in the stack
-    echoes: records.filter((r) => r !== base).slice(0, 3).map((r) => typeColor(r.type)),
+    // One ring segment per memorial, in cycling order, so a tap visibly advances the lit one
+    ring: records.length > 1 ? records.map((r) => typeColor(r.type)) : null,
+    current: active ? records.indexOf(base) : -1,
     count: records.length,
     active,
     size,
@@ -391,9 +403,10 @@ function markerDescriptor(records, gi) {
 function markerTooltip(records) {
   const base = getMarkerBaseRecord(records);
   const loc = base.label || base.place || base.spatial || "Mapped memorial";
-  const overlapNote = records.length > 1
-    ? `<br>${records.length - 1} other memorial${records.length > 2 ? "s" : ""} nearby &middot; click to cycle`
-    : "";
+  const index = records.findIndex((r) => r.id === state.selectedId);
+  const overlapNote = records.length < 2 ? ""
+    : index >= 0 ? `<br>${index + 1} of ${records.length} here`
+    : `<br>${records.length} memorials here`;
   return `<strong>${esc(base.title)}</strong>${esc(loc)}${overlapNote}`;
 }
 
@@ -412,6 +425,13 @@ function handleMarkerClick(gi) {
   // details sheet has grown over the marker.
   const alreadyHere = records.some((r) => r.id === state.selectedId);
   selectRecord(next.id, { pan: alreadyHere ? "if-hidden" : true });
+}
+
+function handleMapZoom(zoom) {
+  const next = stackThreshold(Math.floor(zoom * 2) / 2);
+  if (next === markerThreshold) return;
+  markerThreshold = next;
+  rebuildMarkers();
 }
 
 function renderMarkers() {
@@ -443,8 +463,12 @@ function fitToRecords(records, { animate = true } = {}) {
   });
 }
 
+let markerThreshold = PROXIMITY_THRESHOLD;
+
 function rebuildMarkers(precomputedGroups, fitView = false) {
-  state.markerGroups = precomputedGroups || groupRecordsByProximity(state.filtered);
+  state.markerGroups = precomputedGroups && markerThreshold === PROXIMITY_THRESHOLD
+    ? precomputedGroups
+    : groupRecordsByProximity(state.filtered, markerThreshold);
   renderMarkers();
   if (fitView) fitToRecords(state.filtered);
 }

@@ -57,11 +57,13 @@ const FALLBACK_STYLE = (theme) => ({
 
 const MARKER_THEME = {
   dark: {
+    track: "rgba(251, 247, 232, 0.12)",
     ring: "rgba(251, 247, 232, 0.84)",
     activeRing: "rgba(250, 244, 220, 0.76)",
     activeFill: "rgba(250, 244, 220, 0.14)",
   },
   light: {
+    track: "rgba(255, 255, 255, 0.7)",
     ring: "rgba(255, 255, 255, 0.92)",
     activeRing: "rgba(255, 255, 255, 0.9)",
     activeFill: "rgba(255, 255, 255, 0.22)",
@@ -69,11 +71,67 @@ const MARKER_THEME = {
 };
 
 const SOURCE = "atlas-markers";
+const RING_LAYER = "atlas-ring";
 const easeOutCubic = (t) => 1 - Math.pow(1 - t, 3);
 const HIT_LAYER = "atlas-hit";
 
+/*
+ * A stack of memorials wears a ring split into one segment per memorial, in
+ * the order taps cycle through them, starting at twelve o'clock. Bigger
+ * stacks get a wider ring with finer segments (log-scaled, so 27 still reads
+ * busier than 9). Once a stack is selected, its current segment is lit and
+ * the rest dim, so each tap visibly steps the light round.
+ */
+const MAX_SEGMENTS = 36;
+
+function ringGeometry(count, coreSize) {
+  const thickness = count <= 6 ? 3 : count <= 16 ? 2.5 : 2;
+  const radius = coreSize / 2 + 2 + 2.5 + thickness / 2 + 1.1 * Math.log2(count);
+  return { thickness, radius, outer: radius + thickness / 2 + 2 };
+}
+
+function drawRing({ colors, current, coreSize }, trackColor) {
+  const count = colors.length;
+  const { thickness, radius, outer } = ringGeometry(count, coreSize);
+  const dpr = Math.max(2, Math.ceil(window.devicePixelRatio || 1));
+  const half = Math.ceil(outer + 1);
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = half * 2 * dpr;
+  const ctx = canvas.getContext("2d");
+  ctx.scale(dpr, dpr);
+  ctx.translate(half, half);
+
+  ctx.beginPath();
+  ctx.arc(0, 0, radius, 0, Math.PI * 2);
+  ctx.strokeStyle = trackColor;
+  ctx.lineWidth = thickness + 2;
+  ctx.stroke();
+
+  const segments = Math.min(count, MAX_SEGMENTS);
+  const step = (Math.PI * 2) / segments;
+  const gap = Math.min(step * 0.45, (count <= 16 ? 2 : 1.4) / radius);
+  const lit = current < 0 ? -1 : Math.floor((current * segments) / count);
+  const order = [...Array(segments).keys()].filter((i) => i !== lit);
+  if (lit >= 0) order.push(lit);
+  for (const i of order) {
+    const isLit = i === lit;
+    // In a fine ring the lit slot is a sliver, so it is drawn at least 8px long
+    const sweep = isLit ? Math.max(step - gap, 8 / radius) : step - gap;
+    const start = -Math.PI / 2 + (i + 0.5) * step - sweep / 2;
+    ctx.beginPath();
+    ctx.arc(0, 0, isLit ? radius + 0.75 : radius, start, start + sweep);
+    ctx.strokeStyle = colors[isLit ? current : Math.floor((i * count) / segments)];
+    ctx.globalAlpha = lit < 0 ? 0.92 : isLit ? 1 : 0.5;
+    ctx.lineWidth = isLit ? thickness + 1.5 : thickness;
+    ctx.stroke();
+  }
+
+  const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  return { width: canvas.width, height: canvas.height, data, pixelRatio: dpr };
+}
+
 export async function createMapLibreEngine(container, options) {
-  const { theme: initialTheme, cartoApiKey = "", onMarkerClick, onMoveStart, onMoveEnd, hoverTooltips } = options;
+  const { theme: initialTheme, cartoApiKey = "", onMarkerClick, onMoveStart, onMoveEnd, onZoom, hoverTooltips } = options;
 
   await Promise.all([
     window.maplibregl ? Promise.resolve() : loadScript("/vendor/maplibre-gl.js"),
@@ -84,6 +142,9 @@ export async function createMapLibreEngine(container, options) {
 
   let theme = initialTheme;
   let markerData = { type: "FeatureCollection", features: [] };
+  // Ring images in use, by id; re-added whenever a new basemap style wipes them
+  const ringImages = new Map();
+  let latestRings = new Set();
   const styleCache = new Map();
   // Set when a basemap host refuses requests mid-session (quota, auth); its
   // styles are skipped from then on.
@@ -164,6 +225,7 @@ export async function createMapLibreEngine(container, options) {
 
   map.on("movestart", () => onMoveStart?.());
   map.on("moveend", () => onMoveEnd?.());
+  map.on("zoom", () => onZoom?.(map.getZoom()));
   map.on("error", (event) => {
     const error = event?.error;
     console.warn("[map]", error?.message || event);
@@ -189,7 +251,7 @@ export async function createMapLibreEngine(container, options) {
 
   function ensureLayers() {
     if (!map.getSource(SOURCE)) {
-      map.addSource(SOURCE, { type: "geojson", data: markerData });
+      map.addSource(SOURCE, { type: "geojson", data: markerData, promoteId: "gi" });
     }
     const c = paintFor(theme);
     const radius = ["/", ["get", "size"], 2];
@@ -197,47 +259,8 @@ export async function createMapLibreEngine(container, options) {
 
     const layers = [
       {
-        id: "atlas-echo-3",
-        filter: [">=", ["get", "count"], 4],
-        paint: {
-          "circle-radius": ["*", radius, 0.76],
-          "circle-color": ["get", "echo3"],
-          "circle-translate": [-2, -7],
-          "circle-opacity": 0.78,
-          "circle-stroke-width": 1,
-          "circle-stroke-color": ["get", "echo3"],
-          "circle-stroke-opacity": 0.44,
-        },
-      },
-      {
-        id: "atlas-echo-2",
-        filter: [">=", ["get", "count"], 3],
-        paint: {
-          "circle-radius": ["*", radius, 0.84],
-          "circle-color": ["get", "echo2"],
-          "circle-translate": [6, -3],
-          "circle-opacity": 0.78,
-          "circle-stroke-width": 1,
-          "circle-stroke-color": ["get", "echo2"],
-          "circle-stroke-opacity": 0.44,
-        },
-      },
-      {
-        id: "atlas-echo-1",
-        filter: [">=", ["get", "count"], 2],
-        paint: {
-          "circle-radius": ["*", radius, 0.92],
-          "circle-color": ["get", "echo1"],
-          "circle-translate": [-6, 4],
-          "circle-opacity": 0.78,
-          "circle-stroke-width": 1,
-          "circle-stroke-color": ["get", "echo1"],
-          "circle-stroke-opacity": 0.44,
-        },
-      },
-      {
         id: "atlas-halo",
-        filter: ["==", ["get", "active"], 1],
+        filter: ["all", ["==", ["get", "active"], 1], ["==", ["get", "count"], 1]],
         paint: {
           "circle-radius": ["+", radius, 7],
           "circle-color": c.activeFill,
@@ -261,12 +284,31 @@ export async function createMapLibreEngine(container, options) {
         layout: { "circle-sort-key": sortKey },
         paint: {
           // Invisible, generous hit target — bigger for fingers
-          "circle-radius": ["+", radius, hoverTooltips ? 6 : 14],
+          "circle-radius": ["+", ["max", radius, ["get", "outer"]], hoverTooltips ? 4 : 12],
           "circle-color": "#000",
           "circle-opacity": 0,
         },
       },
     ];
+
+    layers.splice(layers.findIndex((l) => l.id === "atlas-core"), 0, {
+      id: RING_LAYER,
+      type: "symbol",
+      filter: [">=", ["get", "count"], 2],
+      layout: {
+        "icon-image": ["get", "ring"],
+        "icon-allow-overlap": true,
+        "icon-ignore-placement": true,
+        "symbol-sort-key": sortKey,
+        // Stacks crowd each other at overview zooms; shrink their rings there
+        "icon-size": ["interpolate", ["linear"], ["zoom"], 4, 0.6, 9, 0.85, 12, 1],
+      },
+      paint: {
+        "icon-opacity": ["case", ["boolean", ["feature-state", "hover"], false], 1, 0.88],
+      },
+    });
+
+    for (const [id, spec] of ringImages) addRingImage(id, spec);
 
     for (const layer of layers) {
       if (map.getLayer(layer.id)) {
@@ -277,7 +319,16 @@ export async function createMapLibreEngine(container, options) {
     }
   }
 
+  function addRingImage(id, spec) {
+    if (map.hasImage(id)) map.removeImage(id);
+    map.addImage(id, drawRing(spec, paintFor(theme).track), { pixelRatio: Math.max(2, Math.ceil(window.devicePixelRatio || 1)) });
+  }
+
   map.on("style.load", ensureLayers);
+  map.on("styleimagemissing", ({ id }) => {
+    const spec = ringImages.get(id);
+    if (spec) addRingImage(id, spec);
+  });
 
   /* ── Interaction ───────────────────────────────────── */
 
@@ -288,7 +339,8 @@ export async function createMapLibreEngine(container, options) {
       { layers: [HIT_LAYER] },
     );
     if (!features.length) return null;
-    // Prefer the active marker, then the nearest one. Markers within a pixel
+    // Lean a few pixels toward the active marker (not more: zoomed in, its
+    // neighbours sit close by), then the nearest one. Markers within a pixel
     // or two of each other (common when zoomed out) go to the bigger stack,
     // which is also the bigger circle, so repeated taps land on the same one.
     let best = null;
@@ -298,7 +350,7 @@ export async function createMapLibreEngine(container, options) {
       // precision (about a kilometre at low zoom), which made taps on
       // neighbouring markers pick one at random.
       const p = map.project([f.properties.lng, f.properties.lat]);
-      const d = Math.hypot(p.x - point.x, p.y - point.y) - (f.properties.active ? 100 : 0);
+      const d = Math.hypot(p.x - point.x, p.y - point.y) - (f.properties.active ? 6 : 0);
       const tie = best && Math.abs(d - bestDist) < 2;
       if (tie ? f.properties.count > best.properties.count : d < bestDist) {
         best = f;
@@ -344,9 +396,18 @@ export async function createMapLibreEngine(container, options) {
     : null;
   let hoveredGi = null;
 
+  let hoverStateGi = null;
+  const setHover = (gi) => {
+    if (gi === hoverStateGi) return;
+    if (hoverStateGi != null) map.setFeatureState({ source: SOURCE, id: hoverStateGi }, { hover: false });
+    if (gi != null) map.setFeatureState({ source: SOURCE, id: gi }, { hover: true });
+    hoverStateGi = gi;
+  };
+
   map.on("mousemove", (event) => {
     const feature = featureAt(event.point);
     canvas.style.cursor = feature ? "pointer" : "";
+    setHover(feature ? feature.properties.gi : null);
     if (!popup) return;
     if (!feature) {
       if (hoveredGi != null) popup.remove();
@@ -361,6 +422,7 @@ export async function createMapLibreEngine(container, options) {
     popup.setLngLat([feature.properties.lng, feature.properties.lat]).addTo(map);
   });
   canvas.addEventListener("mouseleave", () => {
+    setHover(null);
     popup?.remove();
     hoveredGi = null;
   });
@@ -400,6 +462,17 @@ export async function createMapLibreEngine(container, options) {
     },
 
     setMarkers(descriptors) {
+      const used = new Set();
+      for (const d of descriptors) {
+        if (!d.ring) continue;
+        d.ringId = `ring:${d.size}:${d.current}:${d.ring.join(",")}`;
+        used.add(d.ringId);
+        if (!ringImages.has(d.ringId)) {
+          const spec = { colors: d.ring, current: d.current, coreSize: d.size };
+          ringImages.set(d.ringId, spec);
+          try { addRingImage(d.ringId, spec); } catch { /* added on styleimagemissing */ }
+        }
+      }
       markerData = {
         type: "FeatureCollection",
         features: descriptors.map((d) => ({
@@ -410,9 +483,8 @@ export async function createMapLibreEngine(container, options) {
             lat: d.lat,
             lng: d.lng,
             color: d.color,
-            echo1: d.echoes[0] || d.color,
-            echo2: d.echoes[1] || d.color,
-            echo3: d.echoes[2] || d.color,
+            ring: d.ringId || "",
+            outer: d.ring ? ringGeometry(d.count, d.size).outer : 0,
             count: d.count,
             active: d.active ? 1 : 0,
             size: d.size,
@@ -421,6 +493,15 @@ export async function createMapLibreEngine(container, options) {
         })),
       };
       map.getSource(SOURCE)?.setData(markerData);
+      // Old rings stay until the new data has rendered, so none goes missing mid-swap
+      latestRings = used;
+      map.once("idle", () => {
+        for (const id of ringImages.keys()) {
+          if (latestRings.has(id)) continue;
+          ringImages.delete(id);
+          if (map.hasImage(id)) map.removeImage(id);
+        }
+      });
     },
 
     flyTo({ lat, lng, zoom, bottomInset = 0, mode = "fly", animate = true }) {
