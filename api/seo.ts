@@ -56,9 +56,30 @@ function cleanTitle(title: string) {
   return title.trim().replace(/(?<![A-Z]\.[A-Z]|\b[A-Z]|\b(?:Jr|Sr|St|Dr|Mr|Mrs|Ms|Rev|Inc|Co|Ave))\.$/, "").trim();
 }
 
-function institutionName(spatial: string | null) {
-  return spatial ? spatial.split(";")[0].trim() : null;
+// "Davidson College; Davidson, North Carolina" → institution + town. A few
+// source records use a comma instead of the semicolon; treat them the same.
+function splitSpatial(spatial: string | null) {
+  if (!spatial) return { institution: null, town: null };
+  const at = spatial.includes(";") ? spatial.indexOf(";") : spatial.indexOf(",");
+  if (at < 0) return { institution: spatial.trim(), town: null };
+  return { institution: spatial.slice(0, at).trim(), town: spatial.slice(at + 1).trim() || null };
 }
+
+function institutionName(spatial: string | null) {
+  return splitSpatial(spatial).institution;
+}
+
+// Same palette and hash as the map's markers (public/app.js typeColor), so a
+// type has the same colour on both.
+const TYPE_COLOURS = ["#e8903a", "#e86464", "#5ab8e0", "#72c47a", "#c47ecf", "#e0c04a", "#50c8a8", "#e07898", "#7898e0", "#d4784a"];
+function typeColour(type: string | null) {
+  if (!type) return TYPE_COLOURS[0];
+  let h = 0;
+  for (let i = 0; i < type.length; i++) h = (Math.imul(31, h) + type.charCodeAt(i)) | 0;
+  return TYPE_COLOURS[Math.abs(h) % TYPE_COLOURS.length];
+}
+
+const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 function placeOf(rec: Rec) {
   return rec.place || rec.label || rec.spatial || null;
@@ -211,7 +232,7 @@ function llms(base: string, records: Rec[]) {
 
   const body = `# ${SITE_NAME}
 
-> An interactive map of ${records.length} memorials, markers, buildings and landscapes that acknowledge slavery and its legacies at ${groups.size} U.S. colleges and universities. Data comes from the Locating Slavery's Legacies project (https://locatinglegacies.org/).
+> An interactive map of ${records.length} memorials, markers, buildings and landscapes that acknowledge slavery and its legacies at ${[...groups.keys()].filter((k) => k !== "Other locations").length} U.S. colleges and universities. Data comes from the Locating Slavery's Legacies project (https://locatinglegacies.org/).
 
 Each memorial has a server-rendered page with its description, location, type, period, the people it memorializes, and schema.org structured data. The map at ${base}/ needs JavaScript; the pages below do not.
 
@@ -234,41 +255,74 @@ ${sections}
 /* ── /memorials ─────────────────────────────────────── */
 
 function indexPage(base: string, records: Rec[]) {
-  const groups = new Map<string, Rec[]>();
+  const OTHER = "Other locations";
+  const groups = new Map<string, { town: string | null; list: Rec[] }>();
   for (const r of records) {
-    const key = r.spatial || "Other locations";
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key)!.push(r);
+    const { institution, town } = splitSpatial(r.spatial);
+    const key = institution || OTHER;
+    if (!groups.has(key)) groups.set(key, { town, list: [] });
+    const g = groups.get(key)!;
+    g.town ||= town;
+    g.list.push(r);
   }
-  const sorted = [...groups.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+  // Alphabetical, with the catch-all last
+  const sorted = [...groups.entries()].sort((a, b) =>
+    a[0] === OTHER ? 1 : b[0] === OTHER ? -1 : a[0].localeCompare(b[0]),
+  );
+  const schools = sorted.filter(([name]) => name !== OTHER).length;
   const canonical = `${base}/memorials`;
-  const description = `Browse all ${records.length} memorials, markers and named buildings acknowledging slavery's legacies at ${groups.size} U.S. colleges and universities, by school.`;
+  const description = `Browse all ${records.length} memorials, markers and named buildings acknowledging slavery's legacies at ${schools} U.S. colleges and universities, by school.`;
+
+  const item = (r: Rec) => {
+    const place = placeOf(r);
+    const where = place && place !== r.spatial && !r.spatial?.startsWith(place) ? place : null;
+    return `<li>
+      <a class="memorial-card" href="/memorials/${r.id}">
+        ${
+          r.image
+            ? `<img class="thumb" src="${esc(r.image)}" alt="" width="64" height="64" loading="lazy" decoding="async" />`
+            : `<span class="thumb thumb-empty" aria-hidden="true"></span>`
+        }
+        <span class="card-text">
+          <span class="card-title">${esc(cleanTitle(r.title))}</span>
+          <span class="card-meta">${
+            r.type ? `<span class="type"><span class="dot" style="--dot:${typeColour(r.type)}" aria-hidden="true"></span>${esc(r.type)}</span>` : ""
+          }${where ? `<span class="where" title="${esc(where)}">${esc(where)}</span>` : ""}</span>
+        </span>
+      </a>
+    </li>`;
+  };
 
   const body = `
 <h1>All mapped memorials</h1>
 <p class="lede">${esc(description)} Explore them on the <a href="/">interactive map</a>.</p>
 <nav class="toc" aria-labelledby="toc-title">
-  <h2 id="toc-title" class="visually-hidden">Institutions</h2>
+  <h2 id="toc-title" class="toc-title">Jump to a school</h2>
   <ul>${sorted
-    .map(([name, list], i) => `<li><a href="#inst-${i}">${esc(institutionName(name) || name)}</a> <span class="count">${list.length}</span></li>`)
+    .map(
+      ([name, g], i) => `<li><a href="#inst-${i}">
+      <span class="toc-name">${esc(name)}</span>
+      ${g.town ? `<span class="toc-town">${esc(g.town)}</span>` : ""}
+      <span class="toc-count">${plural(g.list.length, "memorial")}</span>
+    </a></li>`,
+    )
     .join("")}</ul>
 </nav>
 ${sorted
   .map(
-    ([name, list], i) => `
-<section aria-labelledby="inst-${i}">
-  <h2 id="inst-${i}">${esc(name)}</h2>
-  <ul class="memorial-list">
-    ${list
+    ([name, g], i) => `
+<section class="school" aria-labelledby="inst-${i}">
+  <header class="school-head">
+    <h2 id="inst-${i}">${esc(name)}</h2>
+    <p class="school-meta">${[g.town, plural(g.list.length, "memorial")].filter(Boolean).map(esc).join(" · ")}</p>
+  </header>
+  <ul class="memorial-grid">
+    ${g.list
       .sort((a, b) => a.title.localeCompare(b.title))
-      .map(
-        (r) => `<li>
-      <a href="/memorials/${r.id}">${esc(r.title)}</a>
-      <span class="meta">${esc([r.type, placeOf(r) !== r.spatial ? placeOf(r) : null].filter(Boolean).join(" · "))}</span>
-    </li>`,
-      )
+      .map(item)
       .join("")}
   </ul>
+  <p class="back-top"><a href="#toc-title">Back to all schools</a></p>
 </section>`,
   )
   .join("")}`;

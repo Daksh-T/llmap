@@ -87,8 +87,31 @@ describe("SEO routes", () => {
 
   it("renders the index grouped by institution", async () => {
     const html = await (await seo.fetch(req("r=index"))).text();
-    expect(html).toContain("Rhodes College; Memphis, Tennessee");
+    expect(html).toContain('<h2 id="inst-0">Rhodes College</h2>');
+    expect(html).toContain('<p class="school-meta">Memphis, Tennessee · 2 memorials</p>');
+    expect(html).toContain('<span class="toc-count">2 memorials</span>');
     expect(html).toContain('href="/memorials/9"');
+  });
+
+  it("merges comma- and semicolon-separated institutions and lists other locations last", async () => {
+    const wm = (id: number, spatial: string | null) => {
+      const item: Record<string, unknown> = upstreamItem(id, `Item ${id}`);
+      if (spatial) item["dcterms:spatial"] = [{ "@value": spatial }];
+      else delete item["dcterms:spatial"];
+      return item;
+    };
+    mockUpstream([
+      wm(1, "William & Mary; Williamsburg, Virginia"),
+      wm(2, "William & Mary, Williamsburg, Virginia"),
+      wm(3, null),
+      wm(4, "Agnes Scott College; Decatur, Georgia"),
+    ]);
+    const html = await (await seo.fetch(req("r=index"))).text();
+    expect(html.match(/<h2 id="inst-\d+">William &amp; Mary<\/h2>/g)?.length).toBe(1);
+    expect(html).toContain("Williamsburg, Virginia · 2 memorials");
+    expect(html).toContain("at 2 U.S. colleges and universities");
+    const order = [...html.matchAll(/<h2 id="inst-\d+">([^<]+)<\/h2>/g)].map((m) => m[1]);
+    expect(order).toEqual(["Agnes Scott College", "William &amp; Mary", "Other locations"]);
   });
 
   it("returns a noindex 404 for unknown memorials", async () => {
