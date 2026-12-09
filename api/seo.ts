@@ -112,28 +112,28 @@ function layout({
   return `<!doctype html>
 <html lang="en">
 <head>
-<meta charset="utf-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-<meta name="color-scheme" content="dark light" />
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark light">
 <title>${esc(title)}</title>
-<meta name="description" content="${esc(description)}" />
-<meta name="robots" content="${noindex ? "noindex, follow" : "index, follow, max-image-preview:large"}" />
-<link rel="canonical" href="${esc(canonical)}" />
-<meta property="og:type" content="website" />
-<meta property="og:site_name" content="${SITE_NAME}" />
-<meta property="og:title" content="${esc(title)}" />
-<meta property="og:description" content="${esc(description)}" />
-<meta property="og:url" content="${esc(canonical)}" />
-<meta property="og:image" content="${esc(image || new URL("/og-image.jpg", canonical).toString())}" />
-<meta property="og:image:alt" content="${esc(image ? `Photograph: ${title.split(" | ")[0]}` : `${SITE_NAME}: a map of memorials across U.S. campuses`)}" />
-<meta property="og:locale" content="en_US" />
-<meta name="twitter:card" content="${image ? "summary" : "summary_large_image"}" />
-<link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-<link rel="icon" href="/favicon.ico" sizes="48x48" />
-<link rel="icon" href="/icon-192.png" sizes="192x192" type="image/png" />
-<link rel="apple-touch-icon" href="/apple-touch-icon.png" />
-<link rel="stylesheet" href="/fonts/fonts.css" />
-<link rel="stylesheet" href="/page.css" />
+<meta name="description" content="${esc(description)}">
+<meta name="robots" content="${noindex ? "noindex, follow" : "index, follow, max-image-preview:large"}">
+<link rel="canonical" href="${esc(canonical)}">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="${SITE_NAME}">
+<meta property="og:title" content="${esc(title)}">
+<meta property="og:description" content="${esc(description)}">
+<meta property="og:url" content="${esc(canonical)}">
+<meta property="og:image" content="${esc(image || new URL("/og-image.jpg", canonical).toString())}">
+<meta property="og:image:alt" content="${esc(image ? `Photograph: ${title.split(" | ")[0]}` : `${SITE_NAME}: a map of memorials across U.S. campuses`)}">
+<meta property="og:locale" content="en_US">
+<meta name="twitter:card" content="${image ? "summary" : "summary_large_image"}">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="/favicon.ico" sizes="48x48">
+<link rel="icon" href="/icon-192.png" sizes="192x192" type="image/png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="stylesheet" href="/fonts/fonts.css">
+<link rel="stylesheet" href="/page.css">
 ${structured ? `<script type="application/ld+json">${jsonLd(structured)}</script>` : ""}
 </head>
 <body>
@@ -273,23 +273,24 @@ function indexPage(base: string, records: Rec[]) {
   const canonical = `${base}/memorials`;
   const description = `Browse all ${records.length} memorials, markers and named buildings acknowledging slavery's legacies at ${schools} U.S. colleges and universities, by school.`;
 
+  // Screen readers hear a short link (the memorial's name) followed by its
+  // type and place as plain text; the whole card stays clickable via CSS.
+  const sep = `<span class="visually-hidden">, </span>`;
   const item = (r: Rec) => {
     const place = placeOf(r);
     const where = place && place !== r.spatial && !r.spatial?.startsWith(place) ? place : null;
-    return `<li>
-      <a class="memorial-card" href="/memorials/${r.id}">
-        ${
-          r.image
-            ? `<img class="thumb" src="${esc(r.image)}" alt="" width="64" height="64" loading="lazy" decoding="async" />`
-            : `<span class="thumb thumb-empty" aria-hidden="true"></span>`
-        }
-        <span class="card-text">
-          <span class="card-title">${esc(cleanTitle(r.title))}</span>
-          <span class="card-meta">${
-            r.type ? `<span class="type"><span class="dot" style="--dot:${typeColour(r.type)}" aria-hidden="true"></span>${esc(r.type)}</span>` : ""
-          }${where ? `<span class="where" title="${esc(where)}">${esc(where)}</span>` : ""}</span>
-        </span>
-      </a>
+    return `<li class="memorial-card">
+      ${
+        r.image
+          ? `<img class="thumb" src="${esc(r.image)}" alt="" width="56" height="56" loading="lazy" decoding="async">`
+          : `<span class="thumb thumb-empty" aria-hidden="true"></span>`
+      }
+      <div class="card-text">
+        <h3 class="card-title"><a href="/memorials/${r.id}">${esc(cleanTitle(r.title))}</a></h3>
+        <p class="card-meta">${
+          r.type ? `<span class="type"><span class="dot" style="--dot:${typeColour(r.type)}" aria-hidden="true"></span>${esc(r.type)}</span>` : ""
+        }${r.type && where ? sep : ""}${where ? `<span class="where">${esc(where)}</span>` : ""}</p>
+      </div>
     </li>`;
   };
 
@@ -297,13 +298,11 @@ function indexPage(base: string, records: Rec[]) {
 <h1>All mapped memorials</h1>
 <p class="lede">${esc(description)} Explore them on the <a href="/">interactive map</a>.</p>
 <nav class="toc" aria-labelledby="toc-title">
-  <h2 id="toc-title" class="toc-title">Jump to a school</h2>
+  <h2 id="toc-title" class="toc-title" tabindex="-1">Jump to a school</h2>
   <ul>${sorted
     .map(
       ([name, g], i) => `<li><a href="#inst-${i}">
-      <span class="toc-name">${esc(name)}</span>
-      ${g.town ? `<span class="toc-town">${esc(g.town)}</span>` : ""}
-      <span class="toc-count">${plural(g.list.length, "memorial")}</span>
+      <span class="toc-name">${esc(name)}</span>${g.town ? `${sep}<span class="toc-town">${esc(g.town)}</span>` : ""}${sep}<span class="toc-count">${plural(g.list.length, "memorial")}</span>
     </a></li>`,
     )
     .join("")}</ul>
@@ -311,11 +310,11 @@ function indexPage(base: string, records: Rec[]) {
 ${sorted
   .map(
     ([name, g], i) => `
-<section class="school" aria-labelledby="inst-${i}">
-  <header class="school-head">
-    <h2 id="inst-${i}">${esc(name)}</h2>
+<section class="school">
+  <div class="school-head">
+    <h2 id="inst-${i}" tabindex="-1">${esc(name)}</h2>
     <p class="school-meta">${[g.town, plural(g.list.length, "memorial")].filter(Boolean).map(esc).join(" · ")}</p>
-  </header>
+  </div>
   <ul class="memorial-grid">
     ${g.list
       .sort((a, b) => a.title.localeCompare(b.title))
@@ -374,7 +373,7 @@ function itemPage(base: string, rec: Rec) {
 
   const details = [
     ["Location", place],
-    ["Institution", rec.spatial !== place ? rec.spatial : null],
+    ["Institution", rec.spatial !== place ? [inst, splitSpatial(rec.spatial).town].filter(Boolean).join(", ") : null],
     ["Type", types.join(" · ")],
     ["Legacies classification", rec.classification],
     ["Memorial context", contexts.join(" · ")],
@@ -387,7 +386,7 @@ function itemPage(base: string, rec: Rec) {
 </nav>
 <article class="memorial">
   <h1>${esc(name)}</h1>
-  ${rec.image ? `<figure><img src="${esc(rec.image)}" alt="Photograph: ${esc(name)}" loading="eager" decoding="async" /></figure>` : ""}
+  ${rec.image ? `<figure><img src="${esc(rec.image)}" alt="Photograph: ${esc(name)}" loading="eager" decoding="async"></figure>` : ""}
   <p class="desc">${esc(rec.description || "No public description was provided in the source record.")}</p>
   <dl class="details">
     ${details.map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join("")}

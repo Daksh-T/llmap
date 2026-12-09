@@ -80,17 +80,17 @@ describe("SEO routes", () => {
     const html = await res.text();
     expect(html).toContain("<h1>Hall &lt;of&gt; Names</h1>");
     expect(html).not.toContain("<of>");
-    expect(html).toContain('<link rel="canonical" href="https://llmap.example/memorials/7" />');
+    expect(html).toContain('<link rel="canonical" href="https://llmap.example/memorials/7">');
     expect(html).toContain('"@type":"LandmarksOrHistoricalBuildings"');
     expect(html).toContain('href="/?id=7"');
   });
 
   it("renders the index grouped by institution", async () => {
     const html = await (await seo.fetch(req("r=index"))).text();
-    expect(html).toContain('<h2 id="inst-0">Rhodes College</h2>');
+    expect(html).toContain('<h2 id="inst-0" tabindex="-1">Rhodes College</h2>');
     expect(html).toContain('<p class="school-meta">Memphis, Tennessee · 2 memorials</p>');
     expect(html).toContain('<span class="toc-count">2 memorials</span>');
-    expect(html).toContain('href="/memorials/9"');
+    expect(html).toContain('<h3 class="card-title"><a href="/memorials/9">Second Marker</a></h3>');
   });
 
   it("merges comma- and semicolon-separated institutions and lists other locations last", async () => {
@@ -107,10 +107,10 @@ describe("SEO routes", () => {
       wm(4, "Agnes Scott College; Decatur, Georgia"),
     ]);
     const html = await (await seo.fetch(req("r=index"))).text();
-    expect(html.match(/<h2 id="inst-\d+">William &amp; Mary<\/h2>/g)?.length).toBe(1);
+    expect(html.match(/<h2 id="inst-\d+" tabindex="-1">William &amp; Mary<\/h2>/g)?.length).toBe(1);
     expect(html).toContain("Williamsburg, Virginia · 2 memorials");
     expect(html).toContain("at 2 U.S. colleges and universities");
-    const order = [...html.matchAll(/<h2 id="inst-\d+">([^<]+)<\/h2>/g)].map((m) => m[1]);
+    const order = [...html.matchAll(/<h2 id="inst-\d+" tabindex="-1">([^<]+)<\/h2>/g)].map((m) => m[1]);
     expect(order).toEqual(["Agnes Scott College", "William &amp; Mary", "Other locations"]);
   });
 

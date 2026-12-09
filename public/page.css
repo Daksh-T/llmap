@@ -82,21 +82,29 @@ h2 { font: 600 21px/1.25 var(--serif); color: var(--heading); margin: 40px 0 12p
 }
 .memorial-grid > li { min-width: 0; }
 .memorial-card {
-  display: flex; gap: 12px; align-items: center; padding: 8px; margin: 0 -8px;
-  text-decoration: none; color: inherit; border-radius: 2px; transition: background 0.15s;
+  position: relative; display: flex; gap: 12px; align-items: center; padding: 8px; margin: 0 -8px;
+  border-radius: 2px; transition: background 0.15s;
 }
 .memorial-card:hover { background: var(--surface); }
-.memorial-card:hover .card-title { color: var(--accent); text-decoration: underline; }
+/* Stretched link: the title link covers the whole card, so the card is one big target */
+.card-title a { color: var(--heading); text-decoration: none; }
+.card-title a::after { content: ""; position: absolute; inset: 0; }
+.memorial-card:hover .card-title a { color: var(--accent); text-decoration: underline; }
+.card-title a:focus-visible { outline: none; }
+.memorial-card:has(a:focus-visible) { outline: 2px solid var(--focus); outline-offset: 0; background: var(--surface); }
+.card-title a:focus-visible { text-decoration: underline; }
 .thumb { flex: none; width: 56px; height: 56px; object-fit: cover; background: var(--surface); border: 1px solid var(--border); }
 .thumb-empty { display: grid; place-items: center; }
 .thumb-empty::after { content: ""; width: 10px; height: 10px; background: var(--border); transform: rotate(45deg); }
 .card-text { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-.card-title { font: 560 15px/1.35 var(--sans); color: var(--heading); }
-.card-meta { display: flex; flex-wrap: wrap; gap: 2px 10px; font: 450 12px/1.4 var(--sans); color: var(--dim); }
+.card-title { margin: 0; font: 560 15px/1.35 var(--sans); color: var(--heading); }
+.card-meta { margin: 0; display: flex; flex-wrap: wrap; gap: 2px 10px; font: 450 12px/1.4 var(--sans); color: var(--dim); }
 .card-meta .type { display: inline-flex; align-items: center; gap: 6px; }
 .card-meta .where { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--dot); flex: none; }
-.back-top { margin: 14px 0 0; font: 450 12px var(--sans); }
+.back-top { margin: 10px 0 0; font: 450 13px var(--sans); }
+.back-top a { display: inline-block; min-height: 24px; padding: 4px 0; }
+.school-head h2:focus, .toc-title:focus { outline: none; }
 @media (max-width: 520px) {
   .memorial-grid { grid-template-columns: minmax(0, 1fr); }
   .toc ul { grid-template-columns: 1fr 1fr; gap: 6px; }
@@ -106,6 +114,11 @@ h2 { font: 600 21px/1.25 var(--serif); color: var(--heading); margin: 40px 0 12p
   .toc-count { margin-top: 4px; font-size: 11px; }
 }
 @media (prefers-reduced-motion: reduce) { .toc li a, .memorial-card { transition: none; } }
+/* Windows High Contrast / forced colours: keep cards and focus visible */
+@media (forced-colors: active) {
+  .toc li a, .thumb { border-color: CanvasText; }
+  .memorial-card:has(a:focus-visible) { outline-color: Highlight; }
+}
 
 .crumbs ol { list-style: none; display: flex; flex-wrap: wrap; gap: 6px; padding: 0; margin: 0 0 20px; font: 520 12px var(--sans); color: var(--dim); }
 .crumbs li + li::before { content: "/"; margin-right: 6px; }

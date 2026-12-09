@@ -1,48 +1,48 @@
 <!doctype html>
 <html lang="en">
   <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <meta name="color-scheme" content="dark light" />
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <meta name="color-scheme" content="dark light">
     <title>Locating Legacies Atlas</title>
     <meta
       name="description"
       content="Explore an interactive map of memorials, markers and named buildings that acknowledge slavery and its legacies at U.S. colleges and universities."
-    />
-    <meta name="robots" content="index, follow, max-image-preview:large" />
-    <meta name="google-site-verification" content="wp-f0vSL1HhDBEfw29ZNq7eoGczB1zacs6_jKosSf6s" />
-    <link rel="canonical" href="https://llmap-iota.vercel.app/" />
-    <meta name="theme-color" content="#171b15" media="(prefers-color-scheme: dark)" />
-    <meta name="theme-color" content="#f7f1e4" media="(prefers-color-scheme: light)" />
+   >
+    <meta name="robots" content="index, follow, max-image-preview:large">
+    <meta name="google-site-verification" content="wp-f0vSL1HhDBEfw29ZNq7eoGczB1zacs6_jKosSf6s">
+    <link rel="canonical" href="https://llmap-iota.vercel.app/">
+    <meta name="theme-color" content="#171b15" media="(prefers-color-scheme: dark)">
+    <meta name="theme-color" content="#f7f1e4" media="(prefers-color-scheme: light)">
 
     <!-- Social / link previews -->
-    <meta property="og:type" content="website" />
-    <meta property="og:site_name" content="Locating Legacies Atlas" />
-    <meta property="og:title" content="Locating Legacies Atlas" />
+    <meta property="og:type" content="website">
+    <meta property="og:site_name" content="Locating Legacies Atlas">
+    <meta property="og:title" content="Locating Legacies Atlas">
     <meta
       property="og:description"
       content="An interactive map of memorials to the enslaved and the legacies of slavery at U.S. colleges and universities."
-    />
-    <meta property="og:url" content="https://llmap-iota.vercel.app/" />
-    <meta property="og:image" content="https://llmap-iota.vercel.app/og-image.jpg" />
-    <meta property="og:image:width" content="1200" />
-    <meta property="og:image:height" content="630" />
-    <meta property="og:image:alt" content="Locating Legacies Atlas — a map of memorials across the American South" />
-    <meta property="og:locale" content="en_US" />
-    <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:title" content="Locating Legacies Atlas" />
+   >
+    <meta property="og:url" content="https://llmap-iota.vercel.app/">
+    <meta property="og:image" content="https://llmap-iota.vercel.app/og-image.jpg">
+    <meta property="og:image:width" content="1200">
+    <meta property="og:image:height" content="630">
+    <meta property="og:image:alt" content="Locating Legacies Atlas — a map of memorials across the American South">
+    <meta property="og:locale" content="en_US">
+    <meta name="twitter:card" content="summary_large_image">
+    <meta name="twitter:title" content="Locating Legacies Atlas">
     <meta
       name="twitter:description"
       content="An interactive map of memorials to the enslaved and the legacies of slavery at U.S. colleges and universities."
-    />
-    <meta name="twitter:image" content="https://llmap-iota.vercel.app/og-image.jpg" />
+   >
+    <meta name="twitter:image" content="https://llmap-iota.vercel.app/og-image.jpg">
 
-    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-    <link rel="icon" href="/favicon.ico" sizes="48x48" />
-    <link rel="icon" href="/icon-192.png" sizes="192x192" type="image/png" />
-    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
-    <link rel="manifest" href="/site.webmanifest" />
-    <link rel="sitemap" type="application/xml" href="/sitemap.xml" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+    <link rel="icon" href="/favicon.ico" sizes="48x48">
+    <link rel="icon" href="/icon-192.png" sizes="192x192" type="image/png">
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+    <link rel="manifest" href="/site.webmanifest">
+    <link rel="sitemap" type="application/xml" href="/sitemap.xml">
 
     <script type="application/ld+json">
       {
@@ -91,15 +91,15 @@
     </script>
 
     <!-- Fast start: data, fonts and the map engine all load from this origin, in parallel -->
-    <link rel="preload" href="/data/legacies.json" as="fetch" crossorigin="anonymous" />
-    <link rel="preload" href="/fonts/funnel-sans-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin="anonymous" />
-    <link rel="preload" href="/fonts/playfair-display-latin-600-normal.woff2" as="font" type="font/woff2" crossorigin="anonymous" />
-    <link rel="preconnect" href="https://tiles.stadiamaps.com" crossorigin />
-    <link rel="preconnect" href="https://tiles.openfreemap.org" crossorigin />
-    <link rel="preload" href="/vendor/maplibre-gl.js" as="script" />
-    <link rel="stylesheet" href="/vendor/maplibre-gl.css" />
-    <link rel="stylesheet" href="/fonts/fonts.css" />
-    <link rel="stylesheet" href="/styles.css" />
+    <link rel="preload" href="/data/legacies.json" as="fetch" crossorigin="anonymous">
+    <link rel="preload" href="/fonts/funnel-sans-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin="anonymous">
+    <link rel="preload" href="/fonts/playfair-display-latin-600-normal.woff2" as="font" type="font/woff2" crossorigin="anonymous">
+    <link rel="preconnect" href="https://tiles.stadiamaps.com" crossorigin>
+    <link rel="preconnect" href="https://tiles.openfreemap.org" crossorigin>
+    <link rel="preload" href="/vendor/maplibre-gl.js" as="script">
+    <link rel="stylesheet" href="/vendor/maplibre-gl.css">
+    <link rel="stylesheet" href="/fonts/fonts.css">
+    <link rel="stylesheet" href="/styles.css">
   </head>
   <body data-theme="dark">
     <a class="skip-link" href="#map">Skip to map</a>
@@ -150,7 +150,7 @@
                 autocomplete="off"
                 enterkeyhint="search"
                 aria-describedby="results-note"
-              />
+             >
             </div>
             <label class="visually-hidden" for="type-filter">Filter by memorial type</label>
             <select id="type-filter" class="topbar-select">
@@ -284,7 +284,7 @@
         <div class="catalog-search-wrap">
           <label class="visually-hidden" for="catalog-search">Search all memorials</label>
           <svg class="search-icon" aria-hidden="true" focusable="false" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="6.5" cy="6.5" r="4.5"/><path d="M10 10l3.5 3.5" stroke-linecap="round"/></svg>
-          <input id="catalog-search" class="catalog-search" type="search" placeholder="Search all memorials&hellip;" autocomplete="off" enterkeyhint="search" />
+          <input id="catalog-search" class="catalog-search" type="search" placeholder="Search all memorials&hellip;" autocomplete="off" enterkeyhint="search">
         </div>
         <button class="catalog-close" id="catalog-close" type="button">&larr; Back to atlas</button>
       </header>
@@ -304,7 +304,7 @@
         </div>
         <div class="overlay-search-wrap">
           <label class="visually-hidden" for="inst-search">Filter institutions</label>
-          <input id="inst-search" class="overlay-search" type="search" placeholder="Filter institutions&hellip;" autocomplete="off" />
+          <input id="inst-search" class="overlay-search" type="search" placeholder="Filter institutions&hellip;" autocomplete="off">
         </div>
         <ul id="inst-list" class="inst-list" aria-labelledby="inst-title"></ul>
       </div>
