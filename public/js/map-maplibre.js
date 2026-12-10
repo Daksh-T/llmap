@@ -122,20 +122,38 @@ function drawRing(ctx, { colors, current, coreSize }, trackColor, opacity = 1) {
 }
 
 export async function createMapLibreEngine(container, options) {
-  const { theme: initialTheme, cartoApiKey = "", onMarkerClick, onMoveStart, onMoveEnd, hoverTooltips } = options;
-
-  await Promise.all([
-    window.maplibregl ? Promise.resolve() : loadScript("/vendor/maplibre-gl.js"),
-    loadStyle("/vendor/maplibre-gl.css"),
-  ]);
-  const maplibregl = window.maplibregl;
-  if (!maplibregl) throw new Error("MapLibre failed to initialise");
+  const {
+    theme: initialTheme,
+    cartoApiKey: initialCartoApiKey = "",
+    getCartoApiKey,
+    onMarkerClick,
+    onMoveStart,
+    onMoveEnd,
+    hoverTooltips,
+  } = options;
 
   let theme = initialTheme;
+  let cartoApiKey = initialCartoApiKey || "";
+  let cartoApiKeyPromise = null;
   const styleCache = new Map();
   // Set when a basemap host refuses requests mid-session (quota, auth); its
   // styles are skipped from then on.
   const refusedHosts = new Set();
+
+  async function ensureCartoApiKey() {
+    if (cartoApiKey) return cartoApiKey;
+    if (typeof getCartoApiKey !== "function") return "";
+    if (!cartoApiKeyPromise) {
+      cartoApiKeyPromise = Promise.resolve()
+        .then(() => getCartoApiKey())
+        .then((key) => {
+          cartoApiKey = typeof key === "string" ? key : "";
+          return cartoApiKey;
+        })
+        .catch(() => "");
+    }
+    return cartoApiKeyPromise;
+  }
 
   async function resolveStyle(t) {
     if (styleCache.has(t)) return styleCache.get(t);
@@ -143,7 +161,10 @@ export async function createMapLibreEngine(container, options) {
       if (refusedHosts.has(new URL(url).hostname)) continue;
       try {
         const u = new URL(url);
-        if (cartoApiKey && u.hostname.endsWith("cartocdn.com")) u.searchParams.set("key", cartoApiKey);
+        if (u.hostname.endsWith("cartocdn.com")) {
+          const key = await ensureCartoApiKey();
+          if (key) u.searchParams.set("key", key);
+        }
         const res = await withTimeout(fetch(u), 5000, "timed out");
         if (!res.ok) throw new Error(String(res.status));
         const style = await res.json();
@@ -160,11 +181,18 @@ export async function createMapLibreEngine(container, options) {
     return fallback;
   }
 
+  const [, , initial] = await Promise.all([
+    window.maplibregl ? Promise.resolve() : loadScript("/vendor/maplibre-gl.js"),
+    loadStyle("/vendor/maplibre-gl.css"),
+    resolveStyle(theme),
+  ]);
+  const maplibregl = window.maplibregl;
+  if (!maplibregl) throw new Error("MapLibre failed to initialise");
+
   // Styles that are already themed render unfiltered; see .map-canvas in styles.css
   const applyBasemap = ({ filter }) => {
     container.dataset.basemapFilter = filter ? "on" : "off";
   };
-  const initial = await resolveStyle(theme);
   applyBasemap(initial);
 
   const map = new maplibregl.Map({

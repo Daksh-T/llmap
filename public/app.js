@@ -23,9 +23,24 @@ const prefersReducedMotion = () => reducedMotionMQ.matches;
 const mapContainer = document.getElementById("map");
 let engine = null;
 
-const configPromise = fetch("/api/config")
-  .then((res) => (res.ok ? res.json() : {}))
-  .catch(() => ({}));
+let cartoApiKeyPromise = null;
+
+function getCartoApiKey() {
+  if (!cartoApiKeyPromise) {
+    const request = fetch("/api/config")
+      .then((res) => (res.ok ? res.json() : {}))
+      .then((config) => (typeof config?.cartoApiKey === "string" ? config.cartoApiKey : ""))
+      .catch(() => "");
+    let timer;
+    cartoApiKeyPromise = Promise.race([
+      request,
+      new Promise((resolve) => {
+        timer = setTimeout(() => resolve(""), 2500);
+      }),
+    ]).finally(() => clearTimeout(timer));
+  }
+  return cartoApiKeyPromise;
+}
 
 function setMapMoving(moving) {
   // Hide the grain overlay while the map moves: it blends with every pixel
@@ -35,12 +50,11 @@ function setMapMoving(moving) {
   else setMapMoving.timer = setTimeout(() => document.body.classList.remove("is-map-moving"), 120);
 }
 
-async function createEngine() {
-  const config = await Promise.race([configPromise, new Promise((r) => setTimeout(() => r({}), 2500))]);
+function createEngine() {
   return createMapLibreEngine(mapContainer, {
     theme: document.body.dataset.theme || "dark",
     hoverTooltips: hoverMQ.matches,
-    cartoApiKey: config.cartoApiKey || "",
+    getCartoApiKey,
     onMarkerClick: handleMarkerClick,
     onMoveStart: () => setMapMoving(true),
     onMoveEnd: () => {
