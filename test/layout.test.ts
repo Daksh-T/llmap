@@ -103,5 +103,18 @@ for (const [name, records] of [["sample", sampleRecords()], ["live data", liveRe
         expect(positions).toEqual(positions.map((_, i) => positions[0] + i));
       }
     });
+
+    it("writes stackDisplayPosition into an optional out object in place", () => {
+      const out = { lat: 0, lng: 0 };
+      for (const zoom of [3.4, 10, 18]) {
+        for (const stack of stacks) {
+          const fresh = stackDisplayPosition(stack, zoom);
+          const reused = stackDisplayPosition(stack, zoom, out);
+          expect(reused).toBe(out);
+          expect(out.lat).toBe(fresh.lat);
+          expect(out.lng).toBe(fresh.lng);
+        }
+      }
+    });
   });
 }
