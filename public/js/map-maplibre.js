@@ -88,10 +88,22 @@ function ringGeometry(count, coreSize) {
   return { thickness, radius, outer: radius + thickness / 2 + 2 };
 }
 
+function strokeRingSegment(ctx, i, isLit, colors, current, count, segments, step, gap, radius, thickness, lit, opacity) {
+  // In a fine ring the lit slot is a sliver, so it is drawn at least 8px long
+  const sweep = isLit ? Math.max(step - gap, 8 / radius) : step - gap;
+  const start = -Math.PI / 2 + (i + 0.5) * step - sweep / 2;
+  ctx.beginPath();
+  ctx.arc(0, 0, isLit ? radius + 0.75 : radius, start, start + sweep);
+  ctx.strokeStyle = colors[isLit ? current : Math.floor((i * count) / segments)];
+  ctx.globalAlpha = opacity * (lit < 0 ? 0.92 : isLit ? 1 : 0.5);
+  ctx.lineWidth = isLit ? thickness + 1.5 : thickness;
+  ctx.stroke();
+}
+
 // Draws a stack's ring centred on the origin of `ctx`
-function drawRing(ctx, { colors, current, coreSize }, trackColor, opacity = 1) {
+function drawRing(ctx, colors, current, coreSize, trackColor, opacity = 1, geom = ringGeometry(colors.length, coreSize)) {
   const count = colors.length;
-  const { thickness, radius } = ringGeometry(count, coreSize);
+  const { thickness, radius } = geom;
 
   ctx.beginPath();
   ctx.arc(0, 0, radius, 0, Math.PI * 2);
@@ -104,19 +116,12 @@ function drawRing(ctx, { colors, current, coreSize }, trackColor, opacity = 1) {
   const step = (Math.PI * 2) / segments;
   const gap = Math.min(step * 0.45, (count <= 16 ? 2 : 1.4) / radius);
   const lit = current < 0 ? -1 : Math.floor((current * segments) / count);
-  const order = [...Array(segments).keys()].filter((i) => i !== lit);
-  if (lit >= 0) order.push(lit);
-  for (const i of order) {
-    const isLit = i === lit;
-    // In a fine ring the lit slot is a sliver, so it is drawn at least 8px long
-    const sweep = isLit ? Math.max(step - gap, 8 / radius) : step - gap;
-    const start = -Math.PI / 2 + (i + 0.5) * step - sweep / 2;
-    ctx.beginPath();
-    ctx.arc(0, 0, isLit ? radius + 0.75 : radius, start, start + sweep);
-    ctx.strokeStyle = colors[isLit ? current : Math.floor((i * count) / segments)];
-    ctx.globalAlpha = opacity * (lit < 0 ? 0.92 : isLit ? 1 : 0.5);
-    ctx.lineWidth = isLit ? thickness + 1.5 : thickness;
-    ctx.stroke();
+  for (let i = 0; i < segments; i++) {
+    if (i === lit) continue;
+    strokeRingSegment(ctx, i, false, colors, current, count, segments, step, gap, radius, thickness, lit, opacity);
+  }
+  if (lit >= 0) {
+    strokeRingSegment(ctx, lit, true, colors, current, count, segments, step, gap, radius, thickness, lit, opacity);
   }
   ctx.globalAlpha = 1;
 }
@@ -237,6 +242,7 @@ export async function createMapLibreEngine(container, options) {
   // frame, so every marker moves and grows in step with the camera. Their
   // positions and sizes are continuous in zoom (see layout.js).
 
+  const HIT_PAD_MAX = 12;
   const paintFor = (t) => MARKER_THEME[t] || MARKER_THEME.dark;
   const overlay = document.createElement("canvas");
   overlay.className = "atlas-markers";
@@ -244,31 +250,101 @@ export async function createMapLibreEngine(container, options) {
   overlay.style.cssText = "position:absolute;left:0;top:0;pointer-events:none;";
   map.getCanvasContainer().appendChild(overlay);
   const octx = overlay.getContext("2d");
-  let markers = [];
-  // Where each marker was last drawn, for hit-testing
+  // Pre-allocated marker slots and reused per-frame buffers
   let placed = [];
+  const visible = [];
+  const projectCoord = [0, 0];
+  let lastZoom = NaN;
   let hoverGi = null;
+  let viewportW = 0;
+  let viewportH = 0;
+  let viewportDpr = 0;
+
+  function invalidateRingSprites() {
+    for (let i = 0; i < placed.length; i++) {
+      placed[i].ringSprite = null;
+    }
+  }
+
+  function syncOverlaySize() {
+    const dpr = window.devicePixelRatio || 1;
+    const w = container.clientWidth;
+    const h = container.clientHeight;
+    if (dpr !== viewportDpr) invalidateRingSprites();
+    viewportW = w;
+    viewportH = h;
+    viewportDpr = dpr;
+    const targetW = Math.round(w * dpr);
+    const targetH = Math.round(h * dpr);
+    if (overlay.width !== targetW || overlay.height !== targetH) {
+      overlay.width = targetW;
+      overlay.height = targetH;
+      overlay.style.width = `${w}px`;
+      overlay.style.height = `${h}px`;
+    }
+  }
+
+  syncOverlaySize();
+  map.on("resize", syncOverlaySize);
+
+  function getRingSprite(slot, trackColor) {
+    if (slot.ringSprite) return slot.ringSprite;
+    const { m, ringGeom } = slot;
+    const dpr = viewportDpr || 1;
+    const half = Math.ceil(ringGeom.outer) + 1;
+    const pxSize = Math.ceil(half * 2 * dpr);
+    const spriteCanvas = document.createElement("canvas");
+    spriteCanvas.width = pxSize;
+    spriteCanvas.height = pxSize;
+    const sctx = spriteCanvas.getContext("2d");
+    if (!sctx) return null;
+    sctx.setTransform(dpr, 0, 0, dpr, pxSize / 2, pxSize / 2);
+    drawRing(sctx, m.ring, m.current, m.size, trackColor, 1, ringGeom);
+    const sprite = { canvas: spriteCanvas, half: pxSize / (2 * dpr) };
+    slot.ringSprite = sprite;
+    return sprite;
+  }
 
   function placeMarkers() {
     const zoom = map.getZoom();
-    const k = markerScale(zoom);
-    placed = markers.map((m) => {
-      const pos = stackDisplayPosition(m.stack, zoom);
-      const { x, y } = map.project([pos.lng, pos.lat]);
-      const core = (m.size / 2) * k;
-      const reach = m.count > 1 ? ringGeometry(m.count, m.size).outer * k : core + 2;
-      return { m, x, y, k, core, reach, pos };
-    });
+    const zoomChanged = zoom !== lastZoom;
+    const k = zoomChanged ? markerScale(zoom) : 0;
+    for (let i = 0; i < placed.length; i++) {
+      const slot = placed[i];
+      if (zoomChanged) {
+        const { m } = slot;
+        stackDisplayPosition(m.stack, zoom, slot.pos);
+        slot.k = k;
+        const core = (m.size / 2) * k;
+        slot.core = core;
+        slot.reach = slot.ringGeom ? slot.ringGeom.outer * k : core + 2;
+      }
+      projectCoord[0] = slot.pos.lng;
+      projectCoord[1] = slot.pos.lat;
+      const pt = map.project(projectCoord);
+      slot.x = pt.x;
+      slot.y = pt.y;
+    }
+    lastZoom = zoom;
   }
 
-  function drawMarker({ m, x, y, k, core }, c) {
+  function drawMarker(slot, c) {
+    const { m, x, y, k, core } = slot;
     octx.save();
     octx.translate(x, y);
     if (m.count > 1) {
-      octx.save();
-      octx.scale(k, k);
-      drawRing(octx, { colors: m.ring, current: m.current, coreSize: m.size }, c.track, m.gi === hoverGi ? 1 : 0.88);
-      octx.restore();
+      const sprite = getRingSprite(slot, c.track);
+      if (sprite) {
+        const drawHalf = sprite.half * k;
+        octx.globalAlpha = m.gi === hoverGi ? 1 : 0.88;
+        octx.drawImage(sprite.canvas, -drawHalf, -drawHalf, drawHalf * 2, drawHalf * 2);
+        octx.globalAlpha = 1;
+      } else {
+        octx.save();
+        octx.scale(k, k);
+        drawRing(octx, m.ring, m.current, m.size, c.track, m.gi === hoverGi ? 1 : 0.88, slot.ringGeom);
+        octx.restore();
+      }
     } else if (m.active) {
       octx.beginPath();
       octx.arc(0, 0, core + 7 * k, 0, Math.PI * 2);
@@ -293,21 +369,42 @@ export async function createMapLibreEngine(container, options) {
 
   function drawMarkers() {
     const dpr = window.devicePixelRatio || 1;
-    const w = container.clientWidth, h = container.clientHeight;
-    if (overlay.width !== Math.round(w * dpr) || overlay.height !== Math.round(h * dpr)) {
-      overlay.width = Math.round(w * dpr);
-      overlay.height = Math.round(h * dpr);
-      overlay.style.width = `${w}px`;
-      overlay.style.height = `${h}px`;
-    }
-    octx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    if (viewportW === 0 || dpr !== viewportDpr) syncOverlaySize();
+    const w = viewportW;
+    const h = viewportH;
+    octx.setTransform(viewportDpr, 0, 0, viewportDpr, 0, 0);
     octx.clearRect(0, 0, w, h);
     placeMarkers();
     const c = paintFor(theme);
-    const visible = placed.filter((p) => p.x > -p.reach && p.y > -p.reach && p.x < w + p.reach && p.y < h + p.reach);
+    visible.length = 0;
+    let activeSlot = null;
+    let activeCount = 0;
+    for (let i = 0; i < placed.length; i++) {
+      const p = placed[i];
+      const hitMargin = (p.core > p.reach ? p.core : p.reach) + HIT_PAD_MAX;
+      if (p.x > -hitMargin && p.y > -hitMargin && p.x < w + hitMargin && p.y < h + hitMargin) {
+        visible.push(p);
+        if (p.x > -p.reach && p.y > -p.reach && p.x < w + p.reach && p.y < h + p.reach) {
+          if (p.m.active) {
+            activeSlot = p;
+            activeCount++;
+          } else {
+            drawMarker(p, c);
+          }
+        }
+      }
+    }
     // Selected last, so it sits on top
-    visible.sort((a, b) => Number(a.m.active) - Number(b.m.active));
-    for (const p of visible) drawMarker(p, c);
+    if (activeCount === 1) {
+      drawMarker(activeSlot, c);
+    } else if (activeCount > 1) {
+      for (let i = 0; i < visible.length; i++) {
+        const p = visible[i];
+        if (p.m.active && p.x > -p.reach && p.y > -p.reach && p.x < w + p.reach && p.y < h + p.reach) {
+          drawMarker(p, c);
+        }
+      }
+    }
   }
 
   map.on("render", drawMarkers);
@@ -323,9 +420,17 @@ export async function createMapLibreEngine(container, options) {
     // the same one.
     let best = null;
     let bestDist = Infinity;
-    for (const p of placed) {
-      const dist = Math.hypot(p.x - point.x, p.y - point.y);
-      if (dist > Math.max(p.core, p.reach) + pad) continue;
+    const px = point.x;
+    const py = point.y;
+    for (let i = 0; i < visible.length; i++) {
+      const p = visible[i];
+      const limit = (p.core > p.reach ? p.core : p.reach) + pad;
+      const dx = p.x - px;
+      if (dx > limit || dx < -limit) continue;
+      const dy = p.y - py;
+      if (dy > limit || dy < -limit) continue;
+      const dist = Math.sqrt(dx * dx + dy * dy);
+      if (dist > limit) continue;
       const d = dist - (p.m.active ? 6 : 0);
       const tie = best && Math.abs(d - bestDist) < 2;
       if (tie ? p.m.count > best.m.count : d < bestDist) {
@@ -392,8 +497,8 @@ export async function createMapLibreEngine(container, options) {
     if (gi !== hoveredGi) {
       hoveredGi = gi;
       popup.setHTML(tooltip);
+      popup.setLngLat([feature.pos.lng, feature.pos.lat]).addTo(map);
     }
-    popup.setLngLat([feature.pos.lng, feature.pos.lat]).addTo(map);
   });
   canvas.addEventListener("mouseleave", () => {
     setHover(null);
@@ -428,6 +533,7 @@ export async function createMapLibreEngine(container, options) {
     setTheme(next) {
       if (next === theme) return;
       theme = next;
+      invalidateRingSprites();
       resolveStyle(next).then((entry) => {
         if (theme !== next) return;
         applyBasemap(entry);
@@ -436,7 +542,19 @@ export async function createMapLibreEngine(container, options) {
     },
 
     setMarkers(descriptors) {
-      markers = descriptors;
+      placed = descriptors.map((m) => ({
+        m,
+        x: 0,
+        y: 0,
+        k: 1,
+        core: 0,
+        reach: 0,
+        pos: { lat: 0, lng: 0 },
+        ringGeom: m.count > 1 ? ringGeometry(m.count, m.size) : null,
+        ringSprite: null,
+      }));
+      visible.length = 0;
+      lastZoom = NaN;
       map.triggerRepaint();
     },
 

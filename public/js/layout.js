@@ -146,10 +146,17 @@ export function magnification(stack, zoom) {
 }
 
 // Where a stack is drawn at a zoom, as a map coordinate
-export function stackDisplayPosition(stack, zoom) {
+export function stackDisplayPosition(stack, zoom, out) {
   const f = magnification(stack, zoom);
   const c = stack.campus ?? stack;
-  return { lat: c.lat + (stack.lat - c.lat) * f, lng: c.lng + (stack.lng - c.lng) * f };
+  const lat = c.lat + (stack.lat - c.lat) * f;
+  const lng = c.lng + (stack.lng - c.lng) * f;
+  if (out) {
+    out.lat = lat;
+    out.lng = lng;
+    return out;
+  }
+  return { lat, lng };
 }
 
 // Marker size relative to its full size, easing from 0.45 (national) to 1
