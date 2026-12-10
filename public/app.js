@@ -115,6 +115,7 @@ const el = {
   // Dossier
   dossier: $("dossier"), dossierScroll: document.querySelector(".dossier-scroll"),
   dossierHandle: $("dossier-handle"),
+  dossierExpand: $("dossier-expand"),
   dossierClose: $("dossier-close"),
   dossierGrabber: $("dossier-grabber"),
   dossierGrabberLabel: $("dossier-grabber-label"),
@@ -640,10 +641,12 @@ function setDossierOpen(open) {
  * squeezing it, so the map never resizes mid-animation. The map is told how
  * much of each side is covered, and overlay controls move out of the way.
  */
-function syncPanelInsets({ duration } = {}) {
+function syncPanelInsets({ duration, rightWidth } = {}) {
   const desktop = !isMobile();
   const left = desktop && !el.ledger.classList.contains("is-collapsed") ? el.ledger.offsetWidth : 0;
-  const right = desktop && !el.dossier.classList.contains("is-hidden") ? el.dossier.offsetWidth : 0;
+  const right = desktop && !el.dossier.classList.contains("is-hidden")
+    ? (rightWidth ?? (parseFloat(el.dossier.style.width) || el.dossier.offsetWidth))
+    : 0;
   el.workspace.style.setProperty("--ledger-offset", `${left}px`);
   el.workspace.style.setProperty("--dossier-offset", `${right}px`);
   if (prefersReducedMotion()) duration = 0;
@@ -1259,13 +1262,31 @@ document.addEventListener("keydown", (event) => {
    ═══════════════════════════════════════════════════════ */
 
 {
-  const d = el.dossier, h = el.dossierHandle;
-  const MIN = 280, MAX = 640;
-  const setWidth = (w) => {
+  const d = el.dossier, h = el.dossierHandle, expandBtn = el.dossierExpand;
+  const MIN = 280, MAX = 640, EXPANDED_W = 560, EXPAND_THRESHOLD = 460;
+  const getDefaultWidth = () => {
+    const cssVal = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--dossier-w"));
+    return Number.isFinite(cssVal) && cssVal > 0 ? Math.round(cssVal) : 370;
+  };
+  const currentWidth = () => Math.round(parseFloat(d.style.width) || d.offsetWidth || getDefaultWidth());
+  let restoreWidth = null;
+  let isExpanded = false;
+
+  const syncExpandState = (width) => {
+    isExpanded = width >= EXPAND_THRESHOLD;
+    if (!isExpanded) restoreWidth = null;
+    if (expandBtn) {
+      expandBtn.setAttribute("aria-expanded", String(isExpanded));
+      expandBtn.setAttribute("aria-label", isExpanded ? "Restore details panel" : "Expand details panel");
+    }
+  };
+
+  const setWidth = (w, { animate = false } = {}) => {
     const width = Math.round(Math.max(MIN, Math.min(MAX, w)));
     d.style.width = `${width}px`;
     h.setAttribute("aria-valuenow", String(width));
-    syncPanelInsets({ duration: 0 });
+    syncExpandState(width);
+    syncPanelInsets({ duration: animate ? undefined : 0, rightWidth: width });
     return width;
   };
   let dragging = false, sx = 0, sw = 0;
@@ -1275,6 +1296,7 @@ document.addEventListener("keydown", (event) => {
     dragging = true; sx = e.clientX; sw = d.offsetWidth;
     h.setPointerCapture(e.pointerId);
     h.classList.add("dragging");
+    d.classList.add("is-dragging");
     document.body.style.cursor = "ew-resize";
     document.body.style.userSelect = "none";
     e.preventDefault();
@@ -1287,6 +1309,7 @@ document.addEventListener("keydown", (event) => {
     if (!dragging) return;
     dragging = false;
     h.classList.remove("dragging");
+    d.classList.remove("is-dragging");
     document.body.style.cursor = "";
     document.body.style.userSelect = "";
     engine?.resize();
@@ -1296,7 +1319,7 @@ document.addEventListener("keydown", (event) => {
 
   h.addEventListener("keydown", (e) => {
     const step = e.shiftKey ? 64 : 16;
-    let width = d.offsetWidth;
+    let width = currentWidth();
     if (e.key === "ArrowLeft") width += step;
     else if (e.key === "ArrowRight") width -= step;
     else if (e.key === "Home") width = MAX;
@@ -1304,6 +1327,18 @@ document.addEventListener("keydown", (event) => {
     else return;
     e.preventDefault();
     setWidth(width);
+    engine?.resize();
+  });
+
+  expandBtn?.addEventListener("click", () => {
+    if (isExpanded) {
+      const target = restoreWidth != null && restoreWidth < EXPAND_THRESHOLD ? restoreWidth : getDefaultWidth();
+      restoreWidth = null;
+      setWidth(target, { animate: true });
+    } else {
+      restoreWidth = currentWidth();
+      setWidth(EXPANDED_W, { animate: true });
+    }
     engine?.resize();
   });
 }

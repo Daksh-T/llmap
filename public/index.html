@@ -236,9 +236,21 @@
             <span class="dossier-grabber-bar" aria-hidden="true"></span>
             <span class="visually-hidden" id="dossier-grabber-label">Expand details</span>
           </button>
-          <button class="dossier-close-btn" id="dossier-close" type="button" aria-label="Close details">
-            <span aria-hidden="true">&times;</span>
-          </button>
+          <div class="dossier-controls">
+            <button
+              class="dossier-expand-btn"
+              id="dossier-expand"
+              type="button"
+              aria-controls="dossier"
+              aria-expanded="false"
+              aria-label="Expand details panel"
+            >
+              <svg class="dossier-expand-chevron" aria-hidden="true" focusable="false" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3.5L5.5 8 10 12.5"/></svg>
+            </button>
+            <button class="dossier-close-btn" id="dossier-close" type="button" aria-label="Close details">
+              <span aria-hidden="true">&times;</span>
+            </button>
+          </div>
           <div class="dossier-scroll">
             <div id="feature-card" class="record-view">
               <div class="record-empty">
