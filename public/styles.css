@@ -465,7 +465,7 @@ body[data-theme="dark"] .map-canvas .maplibregl-ctrl-icon { filter: invert(1) br
 body[data-theme="dark"] .map-canvas .maplibregl-ctrl-attrib-button { filter: invert(1); }
 
 /* Tooltips */
-.atlas-tooltip.maplibregl-popup { pointer-events: none; z-index: 5; }
+.atlas-tooltip.maplibregl-popup { pointer-events: auto; z-index: 5; }
 .atlas-tooltip .maplibregl-popup-content {
   background: var(--surface-3); border: 1px solid var(--border-mid);
   border-radius: 0; box-shadow: var(--shadow-strong);
