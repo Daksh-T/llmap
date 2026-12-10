@@ -308,8 +308,7 @@ ol, ul { list-style: none; }
   width: 0; border-right-color: transparent; opacity: 0;
   pointer-events: none;
 }
-/* Heading + count stay for screen readers (the count announces filter
-   results); sighted users get the totals in the top bar. */
+/* Heading stays for screen readers; sighted users get the totals in the top bar. */
 .ledger-cap {
   position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0;
   overflow: hidden; clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap; border: 0;
