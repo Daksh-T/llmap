@@ -1,5 +1,6 @@
 import { createMapLibreEngine } from "/js/map-maplibre.js";
 import { buildLayout, proximityOrder, stackDisplayPosition } from "/js/layout.js";
+import { applySearchShortcutHint, handleGlobalSearchShortcut } from "/js/search-shortcut.js";
 
 /* ─────────────────────────────────────────────────────────
    LOCATING LEGACIES ATLAS
@@ -89,6 +90,7 @@ const el = {
   resultsNote: $("results-note"),
   searchFields: $("search-fields"),
   searchInput: $("search-input"),
+  searchShortcutHint: $("search-shortcut-hint"),
   typeFilter: $("type-filter"),
   topbarControls: document.querySelector(".topbar-controls"),
   themeDarkBtn: $("theme-dark-btn"),
@@ -1220,6 +1222,12 @@ el.instBackdrop.addEventListener("click", () => closeDialog(el.instModal));
 
 /* ── Global keyboard ─────────────────────────────────── */
 
+applySearchShortcutHint({
+  hintEl: el.searchShortcutHint,
+  searchInput: el.searchInput,
+  mobileSearchBtn: el.mobileSearchBtn,
+});
+
 document.addEventListener("keydown", (event) => {
   if (dialogStack.length) return;
 
@@ -1230,11 +1238,16 @@ document.addEventListener("keydown", (event) => {
     return;
   }
 
-  // "/" jumps to search, like many sites
-  if (event.key === "/" && !isTypingTarget(event.target)) {
-    event.preventDefault();
-    if (isMobile()) openSearchSheet();
-    else el.searchInput.focus();
+  // Ctrl+K / Meta+K jumps to search without intercepting single-character keys
+  if (
+    handleGlobalSearchShortcut(event, {
+      hasOpenDialog: dialogStack.length > 0,
+      isTypingTarget,
+      isMobile,
+      openSearchSheet,
+      focusSearchInput: () => el.searchInput.focus(),
+    })
+  ) {
     return;
   }
 

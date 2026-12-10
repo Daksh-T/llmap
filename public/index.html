@@ -131,6 +131,7 @@
             aria-haspopup="dialog"
             aria-controls="search-sheet"
             aria-expanded="false"
+            aria-keyshortcuts="Control+K Meta+K"
           >
             <svg aria-hidden="true" focusable="false" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="6.5" cy="6.5" r="4.5"/><path d="M10 10l3.5 3.5" stroke-linecap="round"/></svg>
             <span class="mobile-search-label" id="mobile-search-label">Search</span>
@@ -150,7 +151,9 @@
                 autocomplete="off"
                 enterkeyhint="search"
                 aria-describedby="results-note"
+                aria-keyshortcuts="Control+K Meta+K"
              >
+              <kbd class="search-kbd" id="search-shortcut-hint" aria-hidden="true">Ctrl + K</kbd>
             </div>
             <label class="visually-hidden" for="type-filter">Filter by memorial type</label>
             <select id="type-filter" class="topbar-select">
