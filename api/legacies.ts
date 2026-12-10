@@ -84,6 +84,103 @@ export type LegaciesPayload = {
   records: LegaciesRecord[];
 };
 
+export type LegaciesMapRecord = {
+  id: number;
+  title: string;
+  lat: number;
+  lng: number;
+  classification: string | null;
+  types: string[];
+  contexts: string[];
+  periods: string[];
+  spatial: string | null;
+  place: string | null;
+  label?: string | null;
+  people: string[];
+  image: string | null;
+  itemUrl?: string;
+};
+
+export type LegaciesMapPayload = {
+  meta: LegaciesPayload["meta"] & {
+    itemBaseUrl: string;
+  };
+  records: LegaciesMapRecord[];
+};
+
+export type LegaciesDescriptionsPayload = {
+  meta: {
+    fetchedAt: string;
+  };
+  descriptions: Record<string, string>;
+};
+
+function inferItemBaseUrl(records: LegaciesRecord[]): string {
+  for (const r of records) {
+    if (typeof r.itemUrl === "string") {
+      const suffix = `/${r.id}`;
+      if (r.itemUrl.endsWith(suffix)) {
+        return r.itemUrl.slice(0, -suffix.length);
+      }
+    }
+  }
+  return PRIMARY_SOURCE.siteItemUrl;
+}
+
+export function toMapPayload(payload: LegaciesPayload): LegaciesMapPayload {
+  const itemBaseUrl = inferItemBaseUrl(payload.records);
+  return {
+    meta: {
+      ...payload.meta,
+      itemBaseUrl,
+    },
+    records: payload.records.map((r) => {
+      const compact: LegaciesMapRecord = {
+        id: r.id,
+        title: r.title,
+        lat: r.lat,
+        lng: r.lng,
+        classification: r.classification,
+        types: r.types,
+        contexts: r.contexts,
+        periods: r.periods,
+        spatial: r.spatial,
+        place: r.place,
+        people: r.people,
+        image: r.image,
+      };
+      const fallbackLabel = r.place ?? r.spatial ?? null;
+      if (r.label != null && r.label !== fallbackLabel) {
+        compact.label = r.label;
+      }
+      if (r.itemUrl && r.itemUrl !== `${itemBaseUrl}/${r.id}`) {
+        compact.itemUrl = r.itemUrl;
+      }
+      return compact;
+    }),
+  };
+}
+
+export function toDescriptionsPayload(payload: LegaciesPayload): LegaciesDescriptionsPayload {
+  const descriptions: Record<string, string> = {};
+  for (const r of payload.records) {
+    if (r.description) {
+      descriptions[String(r.id)] = r.description;
+    }
+  }
+  return {
+    meta: {
+      fetchedAt: payload.meta.fetchedAt,
+    },
+    descriptions,
+  };
+}
+
+export function cacheControlForPayload(payload: LegaciesPayload): string {
+  const fresh = Date.parse(payload.meta.fetchedAt) + FRESH_TTL_MS > Date.now();
+  return `public, max-age=60, s-maxage=${fresh ? FRESH_TTL_SECONDS : STALE_TTL_SECONDS}, stale-while-revalidate=${STALE_WHILE_REVALIDATE_SECONDS}`;
+}
+
 function getDisplayValue(values?: any[]): string | null {
   if (!values?.length) return null;
 

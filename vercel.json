@@ -7,6 +7,8 @@
   "outputDirectory": "public",
   "functions": {
     "api/legacies.ts": { "maxDuration": 300, "includeFiles": "public/data/legacies.json" },
+    "api/legacies-map.ts": { "maxDuration": 300, "includeFiles": "public/data/legacies.json" },
+    "api/legacies-descriptions.ts": { "maxDuration": 300, "includeFiles": "public/data/legacies.json" },
     "api/seo.ts": { "maxDuration": 300, "includeFiles": "public/data/legacies.json" }
   },
   "rewrites": [
@@ -26,7 +28,7 @@
       "headers": [{ "key": "Cache-Control", "value": "public, max-age=86400, stale-while-revalidate=604800" }]
     },
     {
-      "source": "/(api/legacies|api/config|data/.*)",
+      "source": "/(api/legacies|api/legacies-map|api/legacies-descriptions|api/config|data/.*)",
       "headers": [{ "key": "X-Robots-Tag", "value": "noindex" }]
     },
     {
