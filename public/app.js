@@ -976,17 +976,17 @@ function applyLayout() {
   });
 }
 
-function openSearchSheet() {
+function openSearchSheet({ initialFocus = el.searchInput } = {}) {
   el.mobileSearchBtn.setAttribute("aria-expanded", "true");
   openDialog(el.searchSheet, {
-    initialFocus: el.searchInput,
+    initialFocus,
     onClose: () => el.mobileSearchBtn.setAttribute("aria-expanded", "false"),
   });
   requestAnimationFrame(() => scrollToActive("center"));
 }
 
-el.mobileSearchBtn.addEventListener("click", openSearchSheet);
-el.filterChipOpen.addEventListener("click", openSearchSheet);
+el.mobileSearchBtn.addEventListener("click", () => openSearchSheet());
+el.filterChipOpen.addEventListener("click", () => openSearchSheet());
 el.filterChipClear.addEventListener("click", () => {
   clearFilters();
   announce("Search cleared");
@@ -1329,6 +1329,27 @@ el.ledgerToggle.addEventListener("click", () => {
 });
 
 el.dossierClose.addEventListener("click", closeDetails);
+
+for (const link of document.querySelectorAll(".skip-link")) {
+  link.addEventListener("click", (event) => {
+    const href = link.getAttribute("href");
+    if (href === "#map") {
+      event.preventDefault();
+      if (engine) engine.focus();
+      if (document.activeElement !== engine?.keyboardTarget) {
+        mapContainer?.focus({ preventScroll: true });
+      }
+    } else if (href === "#results-list") {
+      event.preventDefault();
+      if (isMobile()) {
+        openSearchSheet({ initialFocus: el.resultsList });
+      } else {
+        setLedgerOpen(true);
+        el.resultsList.focus({ preventScroll: true });
+      }
+    }
+  });
+}
 
 /* ── Data ─────────────────────────────────────────────
    1. /data/legacies.json — static snapshot written at build time, served

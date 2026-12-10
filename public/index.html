@@ -102,12 +102,11 @@
     <link rel="stylesheet" href="/styles.css">
   </head>
   <body data-theme="dark">
-    <a class="skip-link" href="#map">Skip to map</a>
-    <a class="skip-link" href="#results-list">Skip to memorial index</a>
-
     <div class="grain" aria-hidden="true"></div>
 
     <div class="app" id="app">
+      <a class="skip-link" href="#map">Skip to map</a>
+      <a class="skip-link" href="#results-list">Skip to memorial index</a>
 
       <!-- ── Topbar ─────────────────────────────────────── -->
       <header class="topbar">
@@ -215,7 +214,7 @@
             Interactive map. When focused, use the arrow keys to pan and the plus and minus keys to zoom.
             Every memorial on the map is also listed in the memorial index.
           </p>
-          <div id="map" class="map-canvas"></div>
+          <div id="map" class="map-canvas" tabindex="-1"></div>
         </main>
 
         <!-- RIGHT: Dossier (side panel on desktop, bottom sheet on mobile) -->
