@@ -121,6 +121,96 @@ function drawRing(ctx, { colors, current, coreSize }, trackColor, opacity = 1) {
   ctx.globalAlpha = 1;
 }
 
+/**
+ * State controller for hoverable, Escape-dismissible marker tooltips
+ * (WCAG 2.2 SC 1.4.13 / SCR39).
+ */
+export function createTooltipController({
+  delayMs = 200,
+  scheduleTimer = (fn, ms) => setTimeout(fn, ms),
+  cancelTimer = (id) => clearTimeout(id),
+  onShow = () => {},
+  onHide = () => {},
+  isOpen,
+} = {}) {
+  let hoveredGi = null;
+  let popupHovered = false;
+  let dismissedGi = null;
+  let closeTimer = null;
+
+  const isCurrentlyOpen = () => (isOpen ? Boolean(isOpen()) : hoveredGi != null);
+
+  const clearCloseTimer = () => {
+    if (closeTimer == null) return;
+    cancelTimer(closeTimer);
+    closeTimer = null;
+  };
+
+  const hideNow = () => {
+    clearCloseTimer();
+    const wasOpen = hoveredGi != null || isCurrentlyOpen();
+    hoveredGi = null;
+    popupHovered = false;
+    if (wasOpen) onHide();
+  };
+
+  const scheduleClose = () => {
+    if (popupHovered || closeTimer != null || hoveredGi == null) return;
+    closeTimer = scheduleTimer(() => {
+      closeTimer = null;
+      if (!popupHovered) hideNow();
+    }, delayMs);
+  };
+
+  return {
+    onMarkerMove(feature) {
+      if (!feature) {
+        dismissedGi = null;
+        scheduleClose();
+        return;
+      }
+      const { gi } = feature;
+      if (dismissedGi != null && gi !== dismissedGi) dismissedGi = null;
+      if (gi === dismissedGi) return;
+      clearCloseTimer();
+      const changed = gi !== hoveredGi;
+      hoveredGi = gi;
+      onShow(feature, { changed });
+    },
+
+    onCanvasLeave() {
+      dismissedGi = null;
+      scheduleClose();
+    },
+
+    onPopupEnter() {
+      popupHovered = true;
+      clearCloseTimer();
+    },
+
+    onPopupLeave() {
+      popupHovered = false;
+      scheduleClose();
+    },
+
+    onEscape({ modalOpen = false } = {}) {
+      if (modalOpen || !isCurrentlyOpen()) return false;
+      const gi = hoveredGi;
+      clearCloseTimer();
+      dismissedGi = gi;
+      hoveredGi = null;
+      popupHovered = false;
+      onHide();
+      return true;
+    },
+
+    onMoveStart() {
+      dismissedGi = null;
+      hideNow();
+    },
+  };
+}
+
 export async function createMapLibreEngine(container, options) {
   const { theme: initialTheme, cartoApiKey = "", onMarkerClick, onMoveStart, onMoveEnd, hoverTooltips } = options;
 
@@ -370,7 +460,6 @@ export async function createMapLibreEngine(container, options) {
         anchor: "bottom",
       })
     : null;
-  let hoveredGi = null;
 
   const setHover = (gi) => {
     if (gi === hoverGi) return;
@@ -378,32 +467,61 @@ export async function createMapLibreEngine(container, options) {
     map.triggerRepaint();
   };
 
+  let boundPopupEl = null;
+  const bindPopupElement = (controller) => {
+    const popupEl = popup?.getElement();
+    if (!popupEl || popupEl === boundPopupEl) return;
+    boundPopupEl = popupEl;
+    popupEl.setAttribute("role", "tooltip");
+    popupEl.addEventListener("mouseenter", () => controller.onPopupEnter());
+    popupEl.addEventListener("mouseleave", () => controller.onPopupLeave());
+  };
+
+  const tooltipController = popup
+    ? createTooltipController({
+        delayMs: 200,
+        isOpen: () => popup.isOpen(),
+        onShow(feature, { changed }) {
+          if (changed || !popup.isOpen()) popup.setHTML(feature.m.tooltip);
+          popup.setLngLat([feature.pos.lng, feature.pos.lat]).addTo(map);
+          bindPopupElement(tooltipController);
+        },
+        onHide() {
+          popup.remove();
+        },
+      })
+    : null;
+
   map.on("mousemove", (event) => {
     const feature = featureAt(event.point);
     canvas.style.cursor = feature ? "pointer" : "";
     setHover(feature ? feature.m.gi : null);
-    if (!popup) return;
-    if (!feature) {
-      if (hoveredGi != null) popup.remove();
-      hoveredGi = null;
-      return;
-    }
-    const { gi, tooltip } = feature.m;
-    if (gi !== hoveredGi) {
-      hoveredGi = gi;
-      popup.setHTML(tooltip);
-    }
-    popup.setLngLat([feature.pos.lng, feature.pos.lat]).addTo(map);
+    tooltipController?.onMarkerMove(feature ? { gi: feature.m.gi, m: feature.m, pos: feature.pos } : null);
   });
   canvas.addEventListener("mouseleave", () => {
     setHover(null);
-    popup?.remove();
-    hoveredGi = null;
+    tooltipController?.onCanvasLeave();
   });
   map.on("movestart", () => {
-    popup?.remove();
-    hoveredGi = null;
+    tooltipController?.onMoveStart();
   });
+  if (tooltipController) {
+    const isModalOpen = () =>
+      Boolean(
+        container.closest?.("[inert]") ||
+          document.querySelector('[role="dialog"][aria-modal="true"]:not([hidden])'),
+      );
+    document.addEventListener(
+      "keydown",
+      (event) => {
+        if (event.key !== "Escape") return;
+        if (!tooltipController.onEscape({ modalOpen: isModalOpen() })) return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      },
+      true,
+    );
+  }
 
   /* ── Wait for the basemap ───────────────────────────── */
 
