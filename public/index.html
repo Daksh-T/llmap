@@ -151,6 +151,7 @@
                 enterkeyhint="search"
                 aria-describedby="results-note"
              >
+              <span class="visually-hidden" id="results-note">&hellip;</span>
             </div>
             <label class="visually-hidden" for="type-filter">Filter by memorial type</label>
             <select id="type-filter" class="topbar-select">
@@ -186,7 +187,6 @@
         <nav class="ledger is-collapsed" id="ledger" aria-labelledby="ledger-heading">
           <div class="ledger-cap">
             <h2 class="ledger-heading" id="ledger-heading">Index</h2>
-            <span class="ledger-count" id="results-note" role="status">&hellip;</span>
           </div>
           <ol id="results-list" class="ledger-scroll" tabindex="-1" aria-labelledby="ledger-heading"></ol>
           <p class="ledger-foot"><a href="/memorials">Text-only list of all memorials</a></p>
@@ -279,7 +279,7 @@
       <header class="catalog-head">
         <div class="catalog-brand">
           <h2 class="catalog-title" id="catalog-title">All Mapped Memorials</h2>
-          <span class="catalog-count" id="catalog-count" role="status"></span>
+          <span class="catalog-count" id="catalog-count"></span>
         </div>
         <div class="catalog-search-wrap">
           <label class="visually-hidden" for="catalog-search">Search all memorials</label>
