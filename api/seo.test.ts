@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { readFileSync } from "node:fs";
 import { __resetCacheForTests } from "./legacies";
 import seo from "./seo";
 
@@ -125,5 +126,32 @@ describe("SEO routes", () => {
     const text = await (await seo.fetch(req("r=robots"))).text();
     expect(text).toContain("Sitemap: https://atlas.example.org/sitemap.xml");
     delete process.env.SITE_URL;
+  });
+});
+
+describe("Heading focus-visible styles", () => {
+  const pageCss = readFileSync(new URL("../public/page.css", import.meta.url), "utf8");
+  const stylesCss = readFileSync(new URL("../public/styles.css", import.meta.url), "utf8");
+
+  it("preserves :focus-visible outlines on /memorials anchor headings", () => {
+    expect(pageCss).not.toMatch(/\.school-head\s+h2:focus(?!:not\(:focus-visible\))[^{]*\{[^}]*outline\s*:\s*(?:none|0)/);
+    expect(pageCss).not.toMatch(/\.toc-title:focus(?!:not\(:focus-visible\))[^{]*\{[^}]*outline\s*:\s*(?:none|0)/);
+    expect(pageCss).toContain(
+      ".school-head h2:focus:not(:focus-visible), .toc-title:focus:not(:focus-visible) { outline: none; }",
+    );
+    expect(pageCss).toContain(
+      ".school-head h2:focus-visible, .toc-title:focus-visible { outline: 2px solid var(--focus); outline-offset: 4px; }",
+    );
+    expect(pageCss).toMatch(
+      /@media\s*\(forced-colors:\s*active\)\s*\{[\s\S]*?\.school-head h2:focus-visible,\s*\.toc-title:focus-visible\s*\{\s*outline-color:\s*Highlight;\s*\}/,
+    );
+  });
+
+  it("preserves :focus-visible outline on #record-title in the map app", () => {
+    expect(stylesCss).not.toMatch(/\.record-title:focus(?!:not\(:focus-visible\))[^{]*\{[^}]*outline\s*:\s*(?:none|0)/);
+    expect(stylesCss).toContain(".record-title:focus:not(:focus-visible) { outline: none; }");
+    expect(stylesCss).toContain(
+      ".record-title:focus-visible { outline: 2px solid var(--focus-outline); outline-offset: 4px; }",
+    );
   });
 });

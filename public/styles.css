@@ -616,7 +616,7 @@ body[data-theme="dark"] .map-canvas .maplibregl-ctrl-attrib-button { filter: inv
   font-weight: 500; color: var(--text-soft);
 }
 
-.record-title:focus { outline: none; }
+.record-title:focus:not(:focus-visible) { outline: none; }
 .record-title:focus-visible { outline: 2px solid var(--focus-outline); outline-offset: 4px; }
 .record-title {
   font-family: var(--serif); font-size: 24px; font-weight: 700;
