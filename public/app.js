@@ -684,22 +684,34 @@ function setDossierExpanded(expanded) {
    LEDGER
    ═══════════════════════════════════════════════════════ */
 
+let resultsDirty = false;
+let resultsButtonsById = new Map();
+let resultsButtons = [];
+let activeResultButton = null;
+
+function isResultsVisible() {
+  return isMobile()
+    ? isDialogOpen(el.searchSheet)
+    : !el.ledger.classList.contains("is-collapsed");
+}
+
+function flushResults() {
+  if (resultsDirty && isResultsVisible()) renderResults();
+}
+
 function setLedgerOpen(open) {
   el.ledger.classList.toggle("is-collapsed", !open);
   el.ledgerToggle.setAttribute("aria-expanded", String(open));
   // A collapsed (off-screen) index must not keep focusable children
   el.ledger.toggleAttribute("inert", !open && !isMobile());
+  if (open) flushResults();
   syncPanelsOpen();
   syncPanelInsets();
 }
 
-function ledgerButtons() {
-  return [...el.resultsList.querySelectorAll(".ledger-entry")];
-}
-
 function scrollToActive(block = "nearest") {
-  const active = el.resultsList.querySelector(".is-active");
-  if (!(active instanceof HTMLElement)) return;
+  const active = activeResultButton;
+  if (!(active instanceof HTMLElement) || !active.isConnected) return;
   active.scrollIntoView({ block, behavior: prefersReducedMotion() ? "auto" : "smooth" });
 }
 
@@ -710,6 +722,16 @@ function renderResults() {
   el.resultsNote.textContent = isFiltered
     ? `${count} result${count === 1 ? "" : "s"}`
     : `${count} memorials`;
+
+  if (!isResultsVisible()) {
+    resultsDirty = true;
+    return;
+  }
+
+  resultsDirty = false;
+  resultsButtonsById.clear();
+  resultsButtons = [];
+  activeResultButton = null;
 
   if (!count) {
     el.resultsList.innerHTML = `<li class="ledger-empty">No memorials match. Try a different search or type.</li>`;
@@ -733,16 +755,31 @@ function renderResults() {
         </button>
       </li>`;
   }).join("");
+
+  for (let li = el.resultsList.firstElementChild; li; li = li.nextElementSibling) {
+    const button = li.firstElementChild;
+    if (!button || !button.classList.contains("ledger-entry")) continue;
+    const id = Number(button.dataset.id);
+    resultsButtonsById.set(id, button);
+    resultsButtons.push(button);
+    if (id === state.selectedId) activeResultButton = button;
+  }
 }
 
-// Lightweight highlight update — toggles classes without rebuilding DOM
+// Lightweight highlight update — updates only previous and next active buttons
 function updateResultsHighlight() {
-  for (const c of ledgerButtons()) {
-    const active = Number(c.dataset.id) === state.selectedId;
-    c.classList.toggle("is-active", active);
-    if (active) c.setAttribute("aria-current", "true");
-    else c.removeAttribute("aria-current");
+  if (resultsDirty) return;
+  const next = state.selectedId == null ? null : (resultsButtonsById.get(state.selectedId) ?? null);
+  if (activeResultButton === next) return;
+  if (activeResultButton) {
+    activeResultButton.classList.remove("is-active");
+    activeResultButton.removeAttribute("aria-current");
   }
+  if (next) {
+    next.classList.add("is-active");
+    next.setAttribute("aria-current", "true");
+  }
+  activeResultButton = next;
 }
 
 el.resultsList.addEventListener("click", (event) => {
@@ -762,17 +799,30 @@ el.resultsList.addEventListener("click", (event) => {
 el.resultsList.addEventListener("keydown", (event) => {
   const keys = ["ArrowDown", "ArrowUp", "Home", "End"];
   if (!keys.includes(event.key)) return;
-  const buttons = ledgerButtons();
-  const index = buttons.indexOf(document.activeElement);
-  if (index < 0) return;
+  if (!resultsButtons.length) return;
+  const active = document.activeElement;
+  if (!(active instanceof HTMLElement) || !active.classList.contains("ledger-entry") || !el.resultsList.contains(active)) return;
   event.preventDefault();
-  const next =
-    event.key === "Home" ? 0
-    : event.key === "End" ? buttons.length - 1
-    : Math.max(0, Math.min(buttons.length - 1, index + (event.key === "ArrowDown" ? 1 : -1)));
-  buttons[next].focus();
+  const target =
+    event.key === "Home" ? resultsButtons[0]
+    : event.key === "End" ? resultsButtons[resultsButtons.length - 1]
+    : event.key === "ArrowDown" ? (active.parentElement?.nextElementSibling?.firstElementChild ?? active)
+    : (active.parentElement?.previousElementSibling?.firstElementChild ?? active);
+  if (!(target instanceof HTMLElement) || !target.classList.contains("ledger-entry")) return;
+  target.focus();
   // On desktop, moving through the list previews each memorial on the map
-  if (!isMobile()) selectRecord(Number(buttons[next].dataset.id), { pan: true, quiet: true });
+  if (!isMobile()) selectRecord(Number(target.dataset.id), { pan: true, quiet: true });
+});
+
+document.querySelector('a.skip-link[href="#results-list"]')?.addEventListener("click", (event) => {
+  event.preventDefault();
+  if (isMobile()) {
+    openSearchSheet({ initialFocus: el.resultsList });
+  } else {
+    setLedgerOpen(true);
+  }
+  flushResults();
+  el.resultsList.focus();
 });
 
 /* ═══════════════════════════════════════════════════════
@@ -866,7 +916,7 @@ function closeDetails() {
   const id = state.selectedId;
   selectRecord(null);
   // Return focus to where the record lives in the index, if visible
-  const entry = el.resultsList.querySelector(`[data-id="${id}"]`);
+  const entry = !resultsDirty && id != null ? (resultsButtonsById.get(id) ?? null) : null;
   if (entry && entry.offsetParent !== null) entry.focus({ preventScroll: true });
   else engine?.focus();
 }
@@ -963,6 +1013,7 @@ function applyLayout() {
     el.searchSheetResults.append(el.ledger);
     el.ledger.removeAttribute("inert");
     el.ledger.classList.remove("is-collapsed");
+    flushResults();
   } else {
     if (isDialogOpen(el.searchSheet)) closeDialog(el.searchSheet, { restoreFocus: false });
     el.topbarControls.prepend(el.searchFields);
@@ -976,17 +1027,19 @@ function applyLayout() {
   });
 }
 
-function openSearchSheet() {
+function openSearchSheet(opts = {}) {
+  const initialFocus = opts?.initialFocus instanceof HTMLElement ? opts.initialFocus : el.searchInput;
   el.mobileSearchBtn.setAttribute("aria-expanded", "true");
   openDialog(el.searchSheet, {
-    initialFocus: el.searchInput,
+    initialFocus,
     onClose: () => el.mobileSearchBtn.setAttribute("aria-expanded", "false"),
   });
+  flushResults();
   requestAnimationFrame(() => scrollToActive("center"));
 }
 
-el.mobileSearchBtn.addEventListener("click", openSearchSheet);
-el.filterChipOpen.addEventListener("click", openSearchSheet);
+el.mobileSearchBtn.addEventListener("click", () => openSearchSheet());
+el.filterChipOpen.addEventListener("click", () => openSearchSheet());
 el.filterChipClear.addEventListener("click", () => {
   clearFilters();
   announce("Search cleared");
@@ -1058,11 +1111,35 @@ el.dossierGrabber.addEventListener("click", () => {
    FULL-PAGE CATALOG  (all artifacts, instant search)
    ═══════════════════════════════════════════════════════ */
 
+let catalogSearchTimer = 0;
+let lastCatalogIds = null;
+
+function clearCatalogSearchTimer() {
+  clearTimeout(catalogSearchTimer);
+  catalogSearchTimer = 0;
+}
+
+function sameIdSequence(prev, next) {
+  if (!prev || prev.length !== next.length) return false;
+  for (let i = 0; i < prev.length; i++) {
+    if (prev[i] !== next[i]) return false;
+  }
+  return true;
+}
+
 function renderCatalogCards(list) {
   el.catalogCount.textContent =
     list.length === state.records.length
       ? `${state.records.length} records`
       : `${list.length} of ${state.records.length} records`;
+
+  const nextIds = [];
+  for (const r of list) {
+    const recordId = safeRecordId(r.id);
+    if (recordId != null) nextIds.push(recordId);
+  }
+  if (sameIdSequence(lastCatalogIds, nextIds)) return;
+  lastCatalogIds = nextIds;
 
   if (!list.length) {
     el.catalogGrid.innerHTML = `<li class="catalog-empty">No memorials match your search.</li>`;
@@ -1108,15 +1185,20 @@ el.catalogGrid.addEventListener("click", (event) => {
 });
 
 function openCatalog(returnTo) {
+  clearCatalogSearchTimer();
   el.catalogSearch.value = "";
   renderCatalogCards(state.records);
-  openDialog(el.catalog, { initialFocus: el.catalogSearch });
+  openDialog(el.catalog, { initialFocus: el.catalogSearch, onClose: clearCatalogSearchTimer });
   if (returnTo) dialogStack[dialogStack.length - 1].returnFocus = returnTo;
 }
 
 el.catalogSearch.addEventListener("input", () => {
-  const q = el.catalogSearch.value.trim().toLowerCase();
-  renderCatalogCards(q ? state.records.filter((r) => buildHaystack(r).includes(q)) : state.records);
+  clearCatalogSearchTimer();
+  catalogSearchTimer = setTimeout(() => {
+    catalogSearchTimer = 0;
+    const q = el.catalogSearch.value.trim().toLowerCase();
+    renderCatalogCards(q ? state.records.filter((r) => buildHaystack(r).includes(q)) : state.records);
+  }, 120);
 });
 
 $("mapped-btn").addEventListener("click", () => openCatalog());
@@ -1369,6 +1451,7 @@ function applyMeta(meta) {
 
 function applyRecords(records) {
   state.records = records;
+  lastCatalogIds = null;
   const types = [...new Set(records.flatMap((r) => r.types?.length ? r.types : (r.type ? [r.type] : [])))].sort();
   const current = el.typeFilter.value;
   el.typeFilter.innerHTML =
