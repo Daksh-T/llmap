@@ -426,7 +426,12 @@ describe.skipIf(!chromePath)("catalog modal and dossier image selection (public/
       port: 0,
       fetch(req) {
         const url = new URL(req.url);
-        if (url.pathname === "/data/legacies.json" || url.pathname === "/api/legacies") {
+        if (
+          url.pathname === "/data/legacies.json" ||
+          url.pathname === "/api/legacies" ||
+          url.pathname === "/data/legacies-map.json" ||
+          url.pathname === "/api/legacies-map"
+        ) {
           return new Response(JSON.stringify(CATALOG_FIXTURE), {
             headers: { "content-type": "application/json" },
           });
@@ -442,6 +447,7 @@ describe.skipIf(!chromePath)("catalog modal and dossier image selection (public/
         const rel = url.pathname === "/" ? "index.html" : url.pathname.replace(/^\/+/, "");
         const filePath = path.resolve(PUBLIC_DIR, rel);
         if (!filePath.startsWith(PUBLIC_DIR)) return new Response("Forbidden", { status: 403 });
+        if (!existsSync(filePath)) return new Response("Not found", { status: 404 });
         return new Response(Bun.file(filePath));
       },
     });
