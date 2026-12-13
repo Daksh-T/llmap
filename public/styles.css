@@ -385,8 +385,8 @@ ol, ul { list-style: none; }
 /* Ledger toggle button — z-index must beat Leaflet controls (~1000) */
 .ledger-toggle {
   position: absolute; top: 12px; left: 12px; z-index: 1200;
-  display: flex; align-items: center; gap: 7px;
-  padding: 7px 10px 7px 13px;
+  display: flex; align-items: center; gap: 6px;
+  padding: 5px 8px 5px 11px;
   background: var(--surface); border: 1px solid var(--border-mid);
   color: var(--text-soft); font-family: var(--sans); font-weight: 520; font-size: 11.5px;
   letter-spacing: 0.1em; text-transform: uppercase;
@@ -402,16 +402,27 @@ ol, ul { list-style: none; }
 .ledger-toggle[aria-expanded="true"]:hover .ledger-toggle-chevron { transform: translateX(-2px) rotate(180deg); }
 .ledger-toggle:hover { background: var(--surface-2); border-color: var(--border-strong); color: var(--text); }
 
-/* Dossier close button */
-.dossier-close-btn {
+/* Dossier top-right controls (expand/restore + close) */
+.dossier-controls {
   position: absolute; top: 8px; right: 10px; z-index: 10;
+  display: flex; align-items: center; gap: 6px;
+}
+.dossier-close-btn,
+.dossier-expand-btn {
   background: var(--surface-2); border: 1px solid var(--border-mid);
   color: var(--text-dim); font-size: 18px; line-height: 1;
   width: 28px; height: 28px;
   display: flex; align-items: center; justify-content: center;
-  cursor: pointer; transition: background 130ms, color 130ms;
+  cursor: pointer; transition: background 130ms, border-color 130ms, color 130ms;
 }
-.dossier-close-btn:hover { background: var(--surface-3); color: var(--text); }
+.dossier-close-btn:hover,
+.dossier-expand-btn:hover { background: var(--surface-3); border-color: var(--border-strong); color: var(--text); }
+.dossier-expand-btn svg { width: 14px; height: 14px; flex-shrink: 0; }
+/* Chevron points left to expand the panel wider, and flips right to restore it. */
+.dossier-expand-chevron { transition: transform 240ms var(--ease); }
+.dossier-expand-btn[aria-expanded="true"] .dossier-expand-chevron { transform: rotate(180deg); }
+.dossier-expand-btn:hover .dossier-expand-chevron { transform: translateX(-2px); }
+.dossier-expand-btn[aria-expanded="true"]:hover .dossier-expand-chevron { transform: translateX(2px) rotate(180deg); }
 .cartograph::before {
   content: "";
   position: absolute;
@@ -905,7 +916,11 @@ body[data-theme="dark"] .map-canvas .maplibregl-ctrl-attrib-button { filter: inv
     transition: transform 240ms var(--ease), opacity 200ms, visibility 0s;
   }
   .ledger { left: 0; box-shadow: 8px 0 24px -18px rgba(0, 0, 0, 0.5); }
-  .dossier { right: 0; box-shadow: -8px 0 24px -18px rgba(0, 0, 0, 0.5); }
+  .dossier {
+    right: 0; box-shadow: -8px 0 24px -18px rgba(0, 0, 0, 0.5);
+    transition: transform 240ms var(--ease), width 220ms var(--ease), opacity 200ms, visibility 0s;
+  }
+  .dossier.is-dragging { transition: none; }
   .ledger.is-collapsed {
     width: var(--ledger-w); border-right-color: var(--border);
     transform: translateX(-100%); opacity: 0; visibility: hidden;
@@ -1016,8 +1031,10 @@ body[data-theme="dark"] .map-canvas .maplibregl-ctrl-attrib-button { filter: inv
     touch-action: none;
   }
   .dossier-grabber-bar { width: 40px; height: 5px; border-radius: 3px; background: var(--border-strong); }
+  .dossier-controls { top: 6px; right: 10px; }
+  .dossier-expand-btn { display: none; }
   .dossier-close-btn {
-    top: 6px; right: 10px; width: 40px; height: 40px; font-size: 22px; border-radius: 999px;
+    width: 40px; height: 40px; font-size: 22px; border-radius: 999px;
   }
   .dossier-scroll { overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
   .record-body { padding: 4px 18px 22px; }
