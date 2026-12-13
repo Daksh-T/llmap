@@ -277,6 +277,7 @@ class FakeDocument {
   mutationLog: Array<{ target: FakeElement; kind: string }> = [];
   private listeners = new Map<string, Listener[]>();
   private selectors = new Map<string, FakeElement>();
+  private selectorLists = new Map<string, FakeElement[]>();
 
   constructor() {
     this.body = new FakeElement("body", this, { attrs: { "data-theme": "dark" } });
@@ -285,7 +286,12 @@ class FakeDocument {
 
   register(el: FakeElement, selector?: string) {
     if (el.id) this.elementsById.set(el.id, el);
-    if (selector) this.selectors.set(selector, el);
+    if (selector) {
+      if (!this.selectors.has(selector)) this.selectors.set(selector, el);
+      const list = this.selectorLists.get(selector) ?? [];
+      list.push(el);
+      this.selectorLists.set(selector, list);
+    }
     return el;
   }
 
@@ -295,6 +301,10 @@ class FakeDocument {
 
   querySelector(selector: string) {
     return this.selectors.get(selector) ?? null;
+  }
+
+  querySelectorAll(selector: string) {
+    return this.selectorLists.get(selector) ?? [];
   }
 
   addEventListener(type: string, listener: Listener) {
@@ -376,10 +386,15 @@ async function bootApp(opts: HarnessOptions = {}) {
   }
   doc.register(new FakeElement("div", doc, { classes: "topbar-controls" }), ".topbar-controls");
   doc.register(new FakeElement("div", doc, { classes: "dossier-scroll" }), ".dossier-scroll");
+  const mapSkipLink = doc.register(
+    new FakeElement("a", doc, { classes: "skip-link", attrs: { href: "#map" } }),
+    ".skip-link",
+  );
   const skipLink = doc.register(
     new FakeElement("a", doc, { classes: "skip-link", attrs: { href: "#results-list" } }),
-    'a.skip-link[href="#results-list"]',
+    ".skip-link",
   );
+  doc.register(skipLink, 'a.skip-link[href="#results-list"]');
 
   let mobileMatches = Boolean(opts.mobile);
   const mobileListeners: Listener[] = [];
@@ -490,6 +505,7 @@ async function bootApp(opts: HarnessOptions = {}) {
   return {
     doc,
     win,
+    mapSkipLink,
     skipLink,
     records,
     flushRaf,
@@ -565,6 +581,13 @@ describe("Atlas DOM optimizations (public/app.js)", () => {
     expect(h3.doc.getElementById("ledger")!.hasAttribute("inert")).toBe(false);
     expect(list3.children).toHaveLength(25);
     expect(h3.doc.activeElement).toBe(list3);
+
+    // 4. Skip link to #map routes focus to map engine / #map container
+    const mapSkipEvent = { type: "click", defaultPrevented: false };
+    h3.mapSkipLink.dispatchEvent(mapSkipEvent);
+    expect(mapSkipEvent.defaultPrevented).toBe(true);
+    expect(h3.getEngineFocusCalls()).toBe(1);
+    expect(h3.doc.activeElement).toBe(h3.doc.getElementById("map"));
   });
 
   it("defers on mobile boot, flushes synchronously on openSearchSheet, and scrolls active entry into view", async () => {

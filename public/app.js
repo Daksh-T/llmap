@@ -836,17 +836,6 @@ el.resultsList.addEventListener("keydown", (event) => {
   }
 });
 
-document.querySelector('a.skip-link[href="#results-list"]')?.addEventListener("click", (event) => {
-  event.preventDefault();
-  if (isMobile()) {
-    openSearchSheet({ initialFocus: el.resultsList });
-  } else {
-    setLedgerOpen(true);
-  }
-  flushResults();
-  el.resultsList.focus();
-});
-
 /* ═══════════════════════════════════════════════════════
    SELECTION + FILTERING
    ═══════════════════════════════════════════════════════ */
@@ -1064,8 +1053,7 @@ function applyLayout() {
   });
 }
 
-function openSearchSheet(opts = {}) {
-  const initialFocus = opts?.initialFocus instanceof HTMLElement ? opts.initialFocus : el.searchInput;
+function openSearchSheet({ initialFocus = el.searchInput } = {}) {
   el.mobileSearchBtn.setAttribute("aria-expanded", "true");
   openDialog(el.searchSheet, {
     initialFocus,
@@ -1504,6 +1492,28 @@ el.ledgerToggle.addEventListener("click", () => {
 });
 
 el.dossierClose.addEventListener("click", closeDetails);
+
+for (const link of document.querySelectorAll(".skip-link")) {
+  link.addEventListener("click", (event) => {
+    const href = link.getAttribute("href");
+    if (href === "#map") {
+      event.preventDefault();
+      if (engine) engine.focus();
+      if (document.activeElement !== engine?.keyboardTarget) {
+        mapContainer?.focus({ preventScroll: true });
+      }
+    } else if (href === "#results-list") {
+      event.preventDefault();
+      if (isMobile()) {
+        openSearchSheet({ initialFocus: el.resultsList });
+      } else {
+        setLedgerOpen(true);
+        flushResults();
+        el.resultsList.focus({ preventScroll: true });
+      }
+    }
+  });
+}
 
 /* ── Data ─────────────────────────────────────────────
    1. /data/legacies.json — static snapshot written at build time, served
