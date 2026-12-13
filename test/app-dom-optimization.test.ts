@@ -359,7 +359,7 @@ async function bootApp(opts: HarnessOptions = {}) {
     "filter-chip", "filter-chip-open", "filter-chip-clear",
     "inst-modal", "inst-list", "inst-search", "inst-close", "inst-backdrop",
     "catalog", "catalog-grid", "catalog-search", "catalog-close", "catalog-count",
-    "dossier", "dossier-handle", "dossier-close", "dossier-grabber", "dossier-grabber-label",
+    "dossier", "dossier-handle", "dossier-expand", "dossier-close", "dossier-grabber", "dossier-grabber-label",
     "sheet-catalog-btn", "sheet-inst-btn", "mapped-btn", "inst-btn",
   ];
   for (const id of ids) {
@@ -392,13 +392,22 @@ async function bootApp(opts: HarnessOptions = {}) {
     },
   });
 
-  const rafQueue: Array<() => void> = [];
+  let nextRafId = 1;
+  const rafQueue = new Map<number, () => void>();
   const requestAnimationFrame = (cb: () => void) => {
-    rafQueue.push(cb);
-    return rafQueue.length;
+    const id = nextRafId++;
+    rafQueue.set(id, cb);
+    return id;
+  };
+  const cancelAnimationFrame = (id: number) => {
+    rafQueue.delete(id);
   };
   const flushRaf = () => {
-    while (rafQueue.length) rafQueue.shift()!();
+    while (rafQueue.size) {
+      const [id, cb] = rafQueue.entries().next().value!;
+      rafQueue.delete(id);
+      cb();
+    }
   };
 
   const records = makeRecords(opts.recordCount ?? 346);
@@ -442,10 +451,13 @@ async function bootApp(opts: HarnessOptions = {}) {
   const proximityOrder = (list: any[]) => [...list];
   const stackDisplayPosition = (stack: any) => ({ lat: stack.lat, lng: stack.lng });
 
+  const getComputedStyle = () => ({ getPropertyValue: () => "" });
   const win: Record<string, any> = {
     matchMedia,
     innerHeight: 900,
     requestAnimationFrame,
+    cancelAnimationFrame,
+    getComputedStyle,
   };
 
   const fakeFetch = async (url: string) => {
@@ -459,15 +471,15 @@ async function bootApp(opts: HarnessOptions = {}) {
 
   const runner = new Function(
     "window", "document", "HTMLElement", "location", "history", "localStorage",
-    "fetch", "requestAnimationFrame", "createMapLibreEngine", "buildLayout",
-    "proximityOrder", "stackDisplayPosition",
+    "fetch", "requestAnimationFrame", "cancelAnimationFrame", "getComputedStyle",
+    "createMapLibreEngine", "buildLayout", "proximityOrder", "stackDisplayPosition",
     APP_BODY,
   );
 
   runner(
     win, doc, FakeElement, fakeLocation, fakeHistory,
     { getItem: () => null, setItem() {} },
-    fakeFetch, requestAnimationFrame,
+    fakeFetch, requestAnimationFrame, cancelAnimationFrame, getComputedStyle,
     createMapLibreEngine, buildLayout, proximityOrder, stackDisplayPosition,
   );
 
