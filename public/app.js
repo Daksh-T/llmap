@@ -1,6 +1,7 @@
 import { createMapLibreEngine } from "/js/map-maplibre.js";
 import { buildLayout, proximityOrder, stackDisplayPosition } from "/js/layout.js";
 import { buildHaystack, recordsEqual } from "/js/records.js";
+import { applySearchShortcutHint, handleGlobalSearchShortcut } from "/js/search-shortcut.js";
 
 /* ─────────────────────────────────────────────────────────
    LOCATING LEGACIES ATLAS
@@ -90,6 +91,7 @@ const el = {
   resultsNote: $("results-note"),
   searchFields: $("search-fields"),
   searchInput: $("search-input"),
+  searchShortcutHint: $("search-shortcut-hint"),
   typeFilter: $("type-filter"),
   topbarControls: document.querySelector(".topbar-controls"),
   themeDarkBtn: $("theme-dark-btn"),
@@ -1006,17 +1008,17 @@ function applyLayout() {
   });
 }
 
-function openSearchSheet() {
+function openSearchSheet({ initialFocus = el.searchInput } = {}) {
   el.mobileSearchBtn.setAttribute("aria-expanded", "true");
   openDialog(el.searchSheet, {
-    initialFocus: el.searchInput,
+    initialFocus,
     onClose: () => el.mobileSearchBtn.setAttribute("aria-expanded", "false"),
   });
   requestAnimationFrame(() => scrollToActive("center"));
 }
 
-el.mobileSearchBtn.addEventListener("click", openSearchSheet);
-el.filterChipOpen.addEventListener("click", openSearchSheet);
+el.mobileSearchBtn.addEventListener("click", () => openSearchSheet());
+el.filterChipOpen.addEventListener("click", () => openSearchSheet());
 el.filterChipClear.addEventListener("click", () => {
   clearFilters();
   el.mobileSearchBtn.focus();
@@ -1274,6 +1276,12 @@ el.instBackdrop.addEventListener("click", () => closeDialog(el.instModal));
 
 /* ── Global keyboard ─────────────────────────────────── */
 
+applySearchShortcutHint({
+  hintEl: el.searchShortcutHint,
+  searchInput: el.searchInput,
+  mobileSearchBtn: el.mobileSearchBtn,
+});
+
 document.addEventListener("keydown", (event) => {
   if (dialogStack.length) return;
 
@@ -1284,11 +1292,16 @@ document.addEventListener("keydown", (event) => {
     return;
   }
 
-  // "/" jumps to search, like many sites
-  if (event.key === "/" && !isTypingTarget(event.target)) {
-    event.preventDefault();
-    if (isMobile()) openSearchSheet();
-    else el.searchInput.focus();
+  // Ctrl+K / Meta+K jumps to search without intercepting single-character keys
+  if (
+    handleGlobalSearchShortcut(event, {
+      hasOpenDialog: dialogStack.length > 0,
+      isTypingTarget,
+      isMobile,
+      openSearchSheet,
+      focusSearchInput: () => el.searchInput.focus(),
+    })
+  ) {
     return;
   }
 
@@ -1412,6 +1425,27 @@ el.ledgerToggle.addEventListener("click", () => {
 });
 
 el.dossierClose.addEventListener("click", closeDetails);
+
+for (const link of document.querySelectorAll(".skip-link")) {
+  link.addEventListener("click", (event) => {
+    const href = link.getAttribute("href");
+    if (href === "#map") {
+      event.preventDefault();
+      if (engine) engine.focus();
+      if (document.activeElement !== engine?.keyboardTarget) {
+        mapContainer?.focus({ preventScroll: true });
+      }
+    } else if (href === "#results-list") {
+      event.preventDefault();
+      if (isMobile()) {
+        openSearchSheet({ initialFocus: el.resultsList });
+      } else {
+        setLedgerOpen(true);
+        el.resultsList.focus({ preventScroll: true });
+      }
+    }
+  });
+}
 
 /* ── Data ─────────────────────────────────────────────
    1. /data/legacies.json — static snapshot written at build time, served
