@@ -1069,13 +1069,26 @@ body[data-theme="dark"] .map-canvas .maplibregl-ctrl-attrib-button { filter: inv
   .search-sheet-fields .search-wrap { max-width: none; }
   .search-sheet-fields .topbar-input,
   .search-sheet-fields .topbar-select { font-size: 16px; min-height: 46px; width: 100%; }
+  .search-sheet-theme {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 4px 14px 8px; background: var(--surface);
+  }
+  .search-sheet-theme-label {
+    font-family: var(--sans); font-weight: 520; font-size: 12.5px; color: var(--text-soft);
+  }
+  .search-sheet-theme .theme-toggle { padding: 2px; gap: 2px; flex-shrink: 0; }
+  .search-sheet-theme .theme-btn {
+    min-width: 0; min-height: 32px; padding: 6px 10px; font-size: 11px; letter-spacing: 0.08em;
+  }
+  .search-sheet-theme .theme-btn.is-active {
+    background: var(--accent); color: var(--accent-ink); box-shadow: none;
+  }
   .search-sheet-links {
-    display: flex; gap: 8px; overflow-x: auto; padding: 4px 14px 12px;
+    display: flex; flex-wrap: wrap; gap: 8px; overflow-x: visible; padding: 4px 14px 12px;
     background: var(--surface); border-bottom: 1px solid var(--border);
-    scrollbar-width: none;
   }
   .sheet-link {
-    flex-shrink: 0; display: inline-flex; align-items: center; min-height: 36px; padding: 0 12px;
+    display: inline-flex; align-items: center; min-height: 36px; padding: 0 12px;
     background: var(--surface-2); border: 1px solid var(--border-mid); color: var(--text-soft);
     font-family: var(--sans); font-weight: 520; font-size: 12.5px; letter-spacing: 0.02em; text-decoration: none; cursor: pointer;
   }
@@ -1087,6 +1100,22 @@ body[data-theme="dark"] .map-canvas .maplibregl-ctrl-attrib-button { filter: inv
   .search-sheet .ledger-cap, .search-sheet .ledger-scroll { min-width: 0; }
   .search-sheet .ledger-scroll { padding-bottom: var(--safe-bottom); overscroll-behavior: contain; }
   .search-sheet .ledger-entry { padding-top: 14px; padding-bottom: 14px; }
+
+  @media (max-height: 480px) {
+    .search-sheet:not([hidden]) {
+      overflow-y: auto;
+      overscroll-behavior: contain;
+      -webkit-overflow-scrolling: touch;
+    }
+    .search-sheet-head,
+    .search-sheet-fields,
+    .search-sheet-theme,
+    .search-sheet-links { flex-shrink: 0; }
+    .search-sheet-results { flex: 0 0 auto; min-height: auto; display: block; }
+    .search-sheet .ledger,
+    .search-sheet .ledger.is-collapsed { flex: 0 0 auto; overflow: visible; }
+    .search-sheet .ledger-scroll { flex: 0 0 auto; overflow-y: visible; overscroll-behavior: auto; }
+  }
 
   /* ── Catalog + institutions ── */
   .catalog { padding-top: var(--safe-top); }

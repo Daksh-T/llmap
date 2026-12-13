@@ -91,6 +91,7 @@ const el = {
   searchInput: $("search-input"),
   typeFilter: $("type-filter"),
   topbarControls: document.querySelector(".topbar-controls"),
+  themeToggle: document.querySelector(".theme-toggle"),
   themeDarkBtn: $("theme-dark-btn"),
   themeLightBtn: $("theme-light-btn"),
   srStatus: $("sr-status"),
@@ -101,6 +102,7 @@ const el = {
   mobileSearchBtn: $("mobile-search-btn"),
   searchSheet: $("search-sheet"),
   searchSheetFields: $("search-sheet-fields"),
+  searchSheetTheme: $("search-sheet-theme"),
   searchSheetResults: $("search-sheet-results"),
   searchSheetClose: $("search-sheet-close"),
   filterChip: $("filter-chip"),
@@ -232,11 +234,8 @@ function applyTheme(theme, { persist = true } = {}) {
 }
 
 function resolveInitialTheme() {
-  // Phones have no theme switch, so they always follow the system setting.
-  if (!isMobile()) {
-    const storedTheme = readStoredTheme();
-    if (THEMES.includes(storedTheme)) return storedTheme;
-  }
+  const storedTheme = readStoredTheme();
+  if (THEMES.includes(storedTheme)) return storedTheme;
   return mq("(prefers-color-scheme: light)").matches ? "light" : "dark";
 }
 
@@ -997,12 +996,14 @@ function readUrlState() {
 function applyLayout() {
   if (isMobile()) {
     el.searchSheetFields.append(el.searchFields);
+    if (el.themeToggle && el.searchSheetTheme) el.searchSheetTheme.append(el.themeToggle);
     el.searchSheetResults.append(el.ledger);
     el.ledger.removeAttribute("inert");
     el.ledger.classList.remove("is-collapsed");
   } else {
     if (isDialogOpen(el.searchSheet)) closeDialog(el.searchSheet, { restoreFocus: false });
     el.topbarControls.prepend(el.searchFields);
+    if (el.themeToggle) el.topbarControls.append(el.themeToggle);
     el.workspace.prepend(el.ledger);
     setLedgerOpen(state.selectedId != null);
   }
@@ -1043,7 +1044,6 @@ $("sheet-inst-btn").addEventListener("click", () => openInstitutions());
 
 mobileMQ.addEventListener?.("change", () => {
   applyLayout();
-  applyTheme(resolveInitialTheme(), { persist: false });
 });
 
 /* ── Bottom-sheet gestures (mobile) ───────────────────── */
@@ -1174,7 +1174,7 @@ el.catalogClose.addEventListener("click", () => closeDialog(el.catalog));
 );
 
 mq("(prefers-color-scheme: light)").addEventListener?.("change", (event) => {
-  if (readStoredTheme() && !isMobile()) return;
+  if (THEMES.includes(readStoredTheme())) return;
   applyTheme(event.matches ? "light" : "dark", { persist: false });
 });
 
