@@ -178,7 +178,12 @@ describe.skipIf(!chromePath)("mobile dossier modal and inert background (WCAG 2.
       port: 0,
       fetch(req) {
         const url = new URL(req.url);
-        if (url.pathname === "/data/legacies.json" || url.pathname === "/api/legacies") {
+        if (
+          url.pathname === "/data/legacies.json" ||
+          url.pathname === "/api/legacies" ||
+          url.pathname === "/data/legacies-map.json" ||
+          url.pathname === "/api/legacies-map"
+        ) {
           if (failDataRequests) {
             return new Response("Upstream error", { status: 500 });
           }
@@ -197,6 +202,7 @@ describe.skipIf(!chromePath)("mobile dossier modal and inert background (WCAG 2.
         const rel = url.pathname === "/" ? "index.html" : url.pathname.replace(/^\/+/, "");
         const filePath = path.resolve(PUBLIC_DIR, rel);
         if (!filePath.startsWith(PUBLIC_DIR)) return new Response("Forbidden", { status: 403 });
+        if (!existsSync(filePath)) return new Response("Not found", { status: 404 });
         return new Response(Bun.file(filePath));
       },
     });
