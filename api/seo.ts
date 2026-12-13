@@ -146,7 +146,7 @@ ${structured ? `<script type="application/ld+json">${jsonLd(structured)}</script
     <a href="https://locatinglegacies.org/" rel="noopener">Locating Slavery's Legacies</a>
   </nav>
 </header>
-<main id="content">
+<main id="content" tabindex="-1">
 ${body}
 </main>
 <footer class="site-foot">
