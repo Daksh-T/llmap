@@ -183,7 +183,12 @@ describe.skipIf(!chromePath)("search sheet reflow and theme toggle relocation", 
       port: 0,
       fetch(req) {
         const url = new URL(req.url);
-        if (url.pathname === "/data/legacies.json" || url.pathname === "/api/legacies") {
+        if (
+          url.pathname === "/data/legacies.json" ||
+          url.pathname === "/api/legacies" ||
+          url.pathname === "/data/legacies-map.json" ||
+          url.pathname === "/api/legacies-map"
+        ) {
           return new Response(JSON.stringify(FIXTURE_DATA), {
             headers: { "content-type": "application/json" },
           });
@@ -194,6 +199,7 @@ describe.skipIf(!chromePath)("search sheet reflow and theme toggle relocation", 
         const rel = url.pathname === "/" ? "index.html" : url.pathname.replace(/^\/+/, "");
         const filePath = path.resolve(PUBLIC_DIR, rel);
         if (!filePath.startsWith(PUBLIC_DIR)) return new Response("Forbidden", { status: 403 });
+        if (!existsSync(filePath)) return new Response("Not found", { status: 404 });
         return new Response(Bun.file(filePath));
       },
     });
@@ -247,11 +253,11 @@ describe.skipIf(!chromePath)("search sheet reflow and theme toggle relocation", 
   async function loadPage(width: number, height: number, { clearStorage = false } = {}) {
     await cdp.setViewport(width, height);
     await cdp.send("Page.navigate", { url: `${baseUrl}/` });
-    await cdp.waitFor(`document.querySelectorAll('#results-list .ledger-entry').length === 346`);
+    await cdp.waitFor(`window.__atlas?.state?.loaded === true`);
     if (clearStorage) {
       await cdp.eval(`localStorage.clear()`);
       await cdp.send("Page.reload", {});
-      await cdp.waitFor(`document.querySelectorAll('#results-list .ledger-entry').length === 346`);
+      await cdp.waitFor(`window.__atlas?.state?.loaded === true`);
     }
   }
 
@@ -298,7 +304,7 @@ describe.skipIf(!chromePath)("search sheet reflow and theme toggle relocation", 
 
     // Reloading at 320x256 preserves stored theme
     await cdp.send("Page.reload", {});
-    await cdp.waitFor(`document.querySelectorAll('#results-list .ledger-entry').length === 346`);
+    await cdp.waitFor(`window.__atlas?.state?.loaded === true`);
     const afterReload = await cdp.eval(`document.body.dataset.theme`);
     expect(afterReload).toBe("light");
   });
