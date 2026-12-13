@@ -3,16 +3,20 @@
  * Run: bun dev.ts [port]
  *
  * Routes:
- *   /api/config    → api/config.ts handler
- *   /api/legacies  → api/legacies.ts handler
+ *   /api/config                → api/config.ts handler
+ *   /api/legacies              → api/legacies.ts handler
+ *   /api/legacies-map          → api/legacies-map.ts handler
+ *   /api/legacies-descriptions → api/legacies-descriptions.ts handler
  *   /robots.txt, /sitemap.xml, /llms.txt, /memorials, /memorials/:id → api/seo.ts
- *   /*             → public/ static files
+ *   /*                         → public/ static files
  */
 
 import { readFile, stat } from "node:fs/promises";
 import { join, extname } from "node:path";
 import configHandler from "./api/config.ts";
 import handler from "./api/legacies.ts";
+import mapHandler from "./api/legacies-map.ts";
+import descriptionsHandler from "./api/legacies-descriptions.ts";
 import seoHandler from "./api/seo.ts";
 
 const PORT = Number(process.argv[2]) || 3001;
@@ -45,8 +49,10 @@ Bun.serve({
       return await configHandler.fetch();
     }
 
-    if (path === "/api/legacies") {
+    if (path === "/api/legacies" || path === "/api/legacies-map" || path === "/api/legacies-descriptions") {
       try {
+        if (path === "/api/legacies-map") return await mapHandler.fetch(req);
+        if (path === "/api/legacies-descriptions") return await descriptionsHandler.fetch(req);
         return await handler.fetch(req);
       } catch (err) {
         console.error("[api] error:", err);
