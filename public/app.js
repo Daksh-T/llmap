@@ -887,13 +887,33 @@ function selectRecord(id, { pan = false, focusDetails = false, quiet = false, an
   if (updateUrl) syncUrl();
 }
 
+function isLedgerEntryFocusable(entry) {
+  return Boolean(
+    entry &&
+    entry.offsetParent !== null &&
+    !el.ledger.classList.contains("is-collapsed") &&
+    !el.ledger.inert,
+  );
+}
+
 function closeDetails() {
   const id = state.selectedId;
   selectRecord(null);
-  // Return focus to where the record lives in the index, if visible
+  // Return focus to where the record lives in the index, if visible and interactive
   const entry = el.resultsList.querySelector(`[data-id="${id}"]`);
-  if (entry && entry.offsetParent !== null) entry.focus({ preventScroll: true });
-  else engine?.focus();
+  if (isLedgerEntryFocusable(entry)) {
+    entry.focus({ preventScroll: true });
+    return;
+  }
+  if (engine?.keyboardTarget) {
+    engine.focus();
+    if (document.activeElement === engine.keyboardTarget) return;
+  }
+  if (el.ledgerToggle && el.ledgerToggle.offsetParent !== null) {
+    el.ledgerToggle.focus({ preventScroll: true });
+  } else {
+    el.mobileSearchBtn?.focus({ preventScroll: true });
+  }
 }
 
 function currentQuery() {
@@ -1316,6 +1336,8 @@ document.addEventListener("keydown", (event) => {
   if (isTypingTarget(event.target)) return;
   // Arrow keys pan the map when it has focus
   if (engine && event.target === engine.keyboardTarget) return;
+  // Keep arrow keys inside the dossier for native scrolling and handle interaction
+  if (event.target instanceof Node && el.dossier.contains(event.target)) return;
   if (!state.filtered.length) return;
 
   const currentIndex = state.filtered.findIndex((entry) => entry.id === state.selectedId);
@@ -1325,7 +1347,17 @@ document.addEventListener("keydown", (event) => {
   if (nextIndex === currentIndex) return;
 
   event.preventDefault();
-  selectRecord(state.filtered[nextIndex].id, { pan: true });
+  const nextId = state.filtered[nextIndex].id;
+  selectRecord(nextId, { pan: true });
+  const active = document.activeElement;
+  if (!active || active === document.body || !active.isConnected) {
+    const entry = el.resultsList.querySelector(`[data-id="${nextId}"]`);
+    if (isLedgerEntryFocusable(entry)) {
+      entry.focus({ preventScroll: true });
+    } else {
+      requestAnimationFrame(() => $("record-title")?.focus({ preventScroll: true }));
+    }
+  }
 });
 
 /* ═══════════════════════════════════════════════════════
