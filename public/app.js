@@ -1,5 +1,6 @@
 import { createMapLibreEngine } from "/js/map-maplibre.js";
 import { buildLayout, proximityOrder, stackDisplayPosition } from "/js/layout.js";
+import { buildHaystack, recordsEqual } from "/js/records.js";
 import { applySearchShortcutHint, handleGlobalSearchShortcut } from "/js/search-shortcut.js";
 
 /* ─────────────────────────────────────────────────────────
@@ -142,14 +143,6 @@ function typeColor(t) {
 }
 
 /* ── Helpers ──────────────────────────────────────────── */
-
-function buildHaystack(r) {
-  if (r._hay) return r._hay;
-  r._hay = [r.title, r.description, r.place, r.label, r.spatial,
-    ...(r.types || []), ...(r.contexts || []), ...(r.periods || []), ...(r.people || [])]
-    .filter(Boolean).join(" ").toLowerCase();
-  return r._hay;
-}
 
 function esc(v) {
   return String(v)
@@ -997,8 +990,8 @@ function applyFilters({ fit = true, silent = false, announceDelay = FILTER_ANNOU
   hasActiveFilters = isFiltered;
   const fitView = fit && isFiltered;
   state.filtered = state.records.filter((r) => {
-    const hay = buildHaystack(r);
-    return (!q || hay.includes(q)) && (t === "all" || (r.types?.length ? r.types.includes(t) : r.type === t));
+    if (t !== "all" && !(r.types?.length ? r.types.includes(t) : r.type === t)) return false;
+    return !q || buildHaystack(r).includes(q);
   });
 
   // Nearby memorials sit next to each other in the index, stacks in one run
@@ -1632,7 +1625,7 @@ async function refreshInBackground(previous) {
   try {
     const live = await fetchJson("/api/legacies");
     if (Date.parse(live.meta.fetchedAt) < Date.parse(previous.meta.fetchedAt)) return;
-    if (JSON.stringify(live.records) === JSON.stringify(previous.records)) {
+    if (recordsEqual(live.records, previous.records)) {
       applyMeta(live.meta);
       return;
     }
