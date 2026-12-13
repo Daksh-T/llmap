@@ -1,5 +1,6 @@
 import { createMapLibreEngine } from "/js/map-maplibre.js";
 import { buildLayout, proximityOrder, stackDisplayPosition } from "/js/layout.js";
+import { buildHaystack, recordsEqual } from "/js/records.js";
 import { applySearchShortcutHint, handleGlobalSearchShortcut } from "/js/search-shortcut.js";
 
 /* ─────────────────────────────────────────────────────────
@@ -24,9 +25,24 @@ const prefersReducedMotion = () => reducedMotionMQ.matches;
 const mapContainer = document.getElementById("map");
 let engine = null;
 
-const configPromise = fetch("/api/config")
-  .then((res) => (res.ok ? res.json() : {}))
-  .catch(() => ({}));
+let cartoApiKeyPromise = null;
+
+function getCartoApiKey() {
+  if (!cartoApiKeyPromise) {
+    const request = fetch("/api/config")
+      .then((res) => (res.ok ? res.json() : {}))
+      .then((config) => (typeof config?.cartoApiKey === "string" ? config.cartoApiKey : ""))
+      .catch(() => "");
+    let timer;
+    cartoApiKeyPromise = Promise.race([
+      request,
+      new Promise((resolve) => {
+        timer = setTimeout(() => resolve(""), 2500);
+      }),
+    ]).finally(() => clearTimeout(timer));
+  }
+  return cartoApiKeyPromise;
+}
 
 function setMapMoving(moving) {
   // Hide the grain overlay while the map moves: it blends with every pixel
@@ -36,12 +52,11 @@ function setMapMoving(moving) {
   else setMapMoving.timer = setTimeout(() => document.body.classList.remove("is-map-moving"), 120);
 }
 
-async function createEngine() {
-  const config = await Promise.race([configPromise, new Promise((r) => setTimeout(() => r({}), 2500))]);
+function createEngine() {
   return createMapLibreEngine(mapContainer, {
     theme: document.body.dataset.theme || "dark",
     hoverTooltips: hoverMQ.matches,
-    cartoApiKey: config.cartoApiKey || "",
+    getCartoApiKey,
     onMarkerClick: handleMarkerClick,
     onMoveStart: () => setMapMoving(true),
     onMoveEnd: () => {
@@ -99,6 +114,7 @@ const el = {
   searchShortcutHint: $("search-shortcut-hint"),
   typeFilter: $("type-filter"),
   topbarControls: document.querySelector(".topbar-controls"),
+  themeToggle: document.querySelector(".theme-toggle"),
   themeDarkBtn: $("theme-dark-btn"),
   themeLightBtn: $("theme-light-btn"),
   srStatus: $("sr-status"),
@@ -109,6 +125,7 @@ const el = {
   mobileSearchBtn: $("mobile-search-btn"),
   searchSheet: $("search-sheet"),
   searchSheetFields: $("search-sheet-fields"),
+  searchSheetTheme: $("search-sheet-theme"),
   searchSheetResults: $("search-sheet-results"),
   searchSheetClose: $("search-sheet-close"),
   filterChip: $("filter-chip"),
@@ -148,14 +165,6 @@ function typeColor(t) {
 }
 
 /* ── Helpers ──────────────────────────────────────────── */
-
-function buildHaystack(r) {
-  if (r._hay) return r._hay;
-  r._hay = [r.title, r.description, r.place, r.label, r.spatial,
-    ...(r.types || []), ...(r.contexts || []), ...(r.periods || []), ...(r.people || [])]
-    .filter(Boolean).join(" ").toLowerCase();
-  return r._hay;
-}
 
 function esc(v) {
   return String(v)
@@ -240,11 +249,8 @@ function applyTheme(theme, { persist = true } = {}) {
 }
 
 function resolveInitialTheme() {
-  // Phones have no theme switch, so they always follow the system setting.
-  if (!isMobile()) {
-    const storedTheme = readStoredTheme();
-    if (THEMES.includes(storedTheme)) return storedTheme;
-  }
+  const storedTheme = readStoredTheme();
+  if (THEMES.includes(storedTheme)) return storedTheme;
   return mq("(prefers-color-scheme: light)").matches ? "light" : "dark";
 }
 
@@ -253,15 +259,24 @@ function resolveInitialTheme() {
    ═══════════════════════════════════════════════════════ */
 
 const dialogStack = [];
-const BACKGROUND = () => [el.app, el.searchSheet, el.catalog, el.instModal];
+const BACKGROUND = () => [el.app, el.dossier, el.searchSheet, el.catalog, el.instModal];
 const FOCUSABLE =
   'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+function canReceiveFocus(node) {
+  if (!(node instanceof HTMLElement) || !node.isConnected) return false;
+  if (node === document.body || node === document.documentElement) return false;
+  if (node.closest("[hidden], [inert]")) return false;
+  if (node.offsetParent === null && getComputedStyle(node).position !== "fixed") return false;
+  return true;
+}
 
 function syncInert() {
   const top = dialogStack[dialogStack.length - 1]?.dialog ?? null;
   for (const node of BACKGROUND()) {
     if (!node) continue;
-    if (top && node !== top) node.setAttribute("inert", "");
+    const hiddenDossier = node === el.dossier && el.dossier.classList.contains("is-hidden");
+    if (hiddenDossier || (top && node !== top)) node.setAttribute("inert", "");
     else node.removeAttribute("inert");
   }
 }
@@ -277,26 +292,39 @@ function syncPanelsOpen() {
   document.body.classList.toggle("has-open-panel", ledgerOpen || dossierOpen || dialogStack.length > 0);
 }
 
-function openDialog(dialog, { initialFocus, onClose } = {}) {
+function openDialog(dialog, { initialFocus, onClose, manageHidden = true } = {}) {
   if (dialogStack.some((d) => d.dialog === dialog)) return;
-  dialogStack.push({ dialog, returnFocus: document.activeElement, onClose });
-  dialog.removeAttribute("hidden");
+  const returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  dialogStack.push({ dialog, returnFocus, onClose, manageHidden });
+  if (manageHidden) dialog.removeAttribute("hidden");
   syncInert();
   syncPanelsOpen();
-  requestAnimationFrame(() => (initialFocus || dialog.querySelector(FOCUSABLE))?.focus());
+  requestAnimationFrame(() => (initialFocus || dialog.querySelector(FOCUSABLE))?.focus({ preventScroll: true }));
 }
 
-function closeDialog(dialog, { restoreFocus = true } = {}) {
+function closeDialog(dialog, { restoreFocus = true, runOnClose = true } = {}) {
   const index = dialogStack.findIndex((d) => d.dialog === dialog);
-  if (index < 0) return;
+  if (index < 0) return null;
   const [entry] = dialogStack.splice(index, 1);
-  dialog.setAttribute("hidden", "");
+  if (entry.manageHidden) dialog.setAttribute("hidden", "");
   syncInert();
   syncPanelsOpen();
-  entry.onClose?.();
-  if (restoreFocus && entry.returnFocus instanceof HTMLElement && entry.returnFocus.isConnected) {
-    entry.returnFocus.focus({ preventScroll: true });
+  if (runOnClose) entry.onClose?.();
+  if (restoreFocus) {
+    if (canReceiveFocus(entry.returnFocus)) {
+      entry.returnFocus.focus({ preventScroll: true });
+    } else {
+      const nextTop = dialogStack[dialogStack.length - 1]?.dialog ?? null;
+      if (nextTop) {
+        const target =
+          nextTop === el.dossier
+            ? $("record-title") || el.dossierClose
+            : nextTop.querySelector(FOCUSABLE);
+        if (canReceiveFocus(target)) target.focus({ preventScroll: true });
+      }
+    }
   }
+  return entry;
 }
 
 const isDialogOpen = (dialog) => dialogStack.some((d) => d.dialog === dialog);
@@ -307,7 +335,8 @@ document.addEventListener("keydown", (event) => {
 
   if (event.key === "Escape") {
     event.preventDefault();
-    closeDialog(top.dialog);
+    if (top.dialog === el.dossier) closeDetails();
+    else closeDialog(top.dialog);
     return;
   }
 
@@ -318,7 +347,10 @@ document.addEventListener("keydown", (event) => {
     if (!items.length) return;
     const first = items[0];
     const last = items[items.length - 1];
-    if (event.shiftKey && document.activeElement === first) {
+    if (!top.dialog.contains(document.activeElement)) {
+      event.preventDefault();
+      (event.shiftKey ? last : first).focus();
+    } else if (event.shiftKey && document.activeElement === first) {
       event.preventDefault();
       last.focus();
     } else if (!event.shiftKey && document.activeElement === last) {
@@ -656,12 +688,43 @@ function renderFeature(rec) {
 
 /* ── Dossier visibility (side panel / bottom sheet) ───── */
 
+function syncDossierDialogAttrs(open = !el.dossier.classList.contains("is-hidden")) {
+  if (open && isMobile()) {
+    el.dossier.setAttribute("role", "dialog");
+    el.dossier.setAttribute("aria-modal", "true");
+  } else {
+    el.dossier.removeAttribute("role");
+    el.dossier.removeAttribute("aria-modal");
+  }
+}
+
 function setDossierOpen(open) {
   el.dossier.classList.toggle("is-hidden", !open);
-  el.dossier.toggleAttribute("inert", !open);
   if (!open) setDossierExpanded(false);
   document.body.classList.toggle("has-dossier", open);
-  syncPanelsOpen();
+  syncDossierDialogAttrs(open);
+
+  if (open && isMobile()) {
+    if (!isDialogOpen(el.dossier)) {
+      openDialog(el.dossier, {
+        initialFocus: $("record-title") || el.dossierClose,
+        manageHidden: false,
+      });
+    } else {
+      syncInert();
+      syncPanelsOpen();
+      if (!el.dossier.contains(document.activeElement)) {
+        requestAnimationFrame(() => ($("record-title") || el.dossierClose)?.focus({ preventScroll: true }));
+      }
+    }
+  } else {
+    if (isDialogOpen(el.dossier)) {
+      closeDialog(el.dossier, { restoreFocus: false, runOnClose: false });
+    }
+    el.dossier.toggleAttribute("inert", !open);
+    syncInert();
+    syncPanelsOpen();
+  }
   syncPanelInsets();
 }
 
@@ -910,21 +973,28 @@ function isLedgerEntryFocusable(entry) {
 
 function closeDetails() {
   const id = state.selectedId;
+  const returnFocus = dialogStack.find((d) => d.dialog === el.dossier)?.returnFocus ?? null;
   selectRecord(null);
-  // Return focus to where the record lives in the index, if visible and interactive
-  const entry = el.resultsList.querySelector(`[data-id="${id}"]`);
-  if (isLedgerEntryFocusable(entry)) {
+  // Return focus to where the record lives in the index, a visible trigger, mobile search, map, or index toggle
+  const entry = id != null ? el.resultsList.querySelector(`[data-id="${id}"]`) : null;
+  if (isLedgerEntryFocusable(entry) && canReceiveFocus(entry)) {
     entry.focus({ preventScroll: true });
+    return;
+  }
+  if (canReceiveFocus(returnFocus)) {
+    returnFocus.focus({ preventScroll: true });
+    return;
+  }
+  if (canReceiveFocus(el.mobileSearchBtn)) {
+    el.mobileSearchBtn.focus({ preventScroll: true });
     return;
   }
   if (engine?.keyboardTarget) {
     engine.focus();
     if (document.activeElement === engine.keyboardTarget) return;
   }
-  if (el.ledgerToggle && el.ledgerToggle.offsetParent !== null) {
+  if (canReceiveFocus(el.ledgerToggle)) {
     el.ledgerToggle.focus({ preventScroll: true });
-  } else {
-    el.mobileSearchBtn?.focus({ preventScroll: true });
   }
 }
 
@@ -945,8 +1015,8 @@ function applyFilters({ fit = true, silent = false, announceDelay = FILTER_ANNOU
   hasActiveFilters = isFiltered;
   const fitView = fit && isFiltered;
   state.filtered = state.records.filter((r) => {
-    const hay = buildHaystack(r);
-    return (!q || hay.includes(q)) && (t === "all" || (r.types?.length ? r.types.includes(t) : r.type === t));
+    if (t !== "all" && !(r.types?.length ? r.types.includes(t) : r.type === t)) return false;
+    return !q || buildHaystack(r).includes(q);
   });
 
   // Nearby memorials sit next to each other in the index, stacks in one run
@@ -1029,16 +1099,47 @@ function readUrlState() {
    ═══════════════════════════════════════════════════════ */
 
 function applyLayout() {
+  const dossierOpen = !el.dossier.classList.contains("is-hidden");
   if (isMobile()) {
     el.searchSheetFields.append(el.searchFields);
+    if (el.themeToggle && el.searchSheetTheme) el.searchSheetTheme.append(el.themeToggle);
     el.searchSheetResults.append(el.ledger);
     el.ledger.removeAttribute("inert");
     el.ledger.classList.remove("is-collapsed");
+    if (el.dossier.parentElement !== document.body) el.app.after(el.dossier);
+    syncDossierDialogAttrs(dossierOpen);
+    if (dossierOpen && !isDialogOpen(el.dossier)) {
+      if (dialogStack.length === 0) {
+        openDialog(el.dossier, {
+          initialFocus: $("record-title") || el.dossierClose,
+          manageHidden: false,
+        });
+      } else {
+        dialogStack.unshift({
+          dialog: el.dossier,
+          returnFocus: null,
+          onClose: undefined,
+          manageHidden: false,
+        });
+        syncInert();
+        syncPanelsOpen();
+      }
+    } else {
+      syncInert();
+      syncPanelsOpen();
+    }
   } else {
     if (isDialogOpen(el.searchSheet)) closeDialog(el.searchSheet, { restoreFocus: false });
+    if (isDialogOpen(el.dossier)) closeDialog(el.dossier, { restoreFocus: false, runOnClose: false });
+    if (el.dossier.parentElement !== el.workspace) el.workspace.append(el.dossier);
+    syncDossierDialogAttrs(false);
     el.topbarControls.prepend(el.searchFields);
+    if (el.themeToggle) el.topbarControls.append(el.themeToggle);
     el.workspace.prepend(el.ledger);
     setLedgerOpen(state.selectedId != null);
+    syncInert();
+    syncPanelsOpen();
+    syncPanelInsets({ duration: 0 });
   }
   setDossierExpanded(false);
   requestAnimationFrame(() => {
@@ -1077,7 +1178,6 @@ $("sheet-inst-btn").addEventListener("click", () => openInstitutions());
 
 mobileMQ.addEventListener?.("change", () => {
   applyLayout();
-  applyTheme(resolveInitialTheme(), { persist: false });
 });
 
 /* ── Bottom-sheet gestures (mobile) ───────────────────── */
@@ -1150,8 +1250,9 @@ function renderCatalogCards(list, { announceStatus = false, isFiltered = list.le
     if (recordId == null) return "";
     const siteLabel = r.label || r.place || r.spatial || null;
     const showRecordTitle = siteLabel && siteLabel !== r.title;
-    const thumb = r.image
-      ? `<img class="cat-thumb" src="${esc(r.image)}" alt="" loading="lazy" decoding="async" />`
+    const thumbUrl = r.thumb ?? r.square ?? r.image;
+    const thumb = thumbUrl
+      ? `<img class="cat-thumb" src="${esc(thumbUrl)}" alt="" loading="lazy" decoding="async" />`
       : `<span class="cat-placeholder" aria-hidden="true"><span class="cat-ph-dot" style="background:${typeColor(r.type)}"></span></span>`;
     return `
       <li class="cat-item">
@@ -1209,7 +1310,7 @@ el.catalogClose.addEventListener("click", () => closeDialog(el.catalog));
 );
 
 mq("(prefers-color-scheme: light)").addEventListener?.("change", (event) => {
-  if (readStoredTheme() && !isMobile()) return;
+  if (THEMES.includes(readStoredTheme())) return;
   applyTheme(event.matches ? "light" : "dark", { persist: false });
 });
 
@@ -1325,7 +1426,7 @@ applySearchShortcutHint({
 document.addEventListener("keydown", (event) => {
   if (dialogStack.length) return;
 
-  if (event.key === "Escape" && state.selectedId != null) {
+  if (event.key === "Escape" && (state.selectedId != null || !el.dossier.classList.contains("is-hidden"))) {
     if (isTypingTarget(event.target) && event.target.tagName === "INPUT") return;
     event.preventDefault();
     closeDetails();
@@ -1675,7 +1776,7 @@ async function refreshInBackground(previous) {
   try {
     const live = await fetchJson("/api/legacies-map");
     if (Date.parse(live.meta.fetchedAt) < Date.parse(previous.meta.fetchedAt)) return;
-    if (JSON.stringify(live.records) === JSON.stringify(previous.records)) {
+    if (recordsEqual(live.records, previous.records)) {
       applyMeta(live.meta);
       return;
     }

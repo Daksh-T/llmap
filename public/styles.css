@@ -1077,9 +1077,9 @@ body[data-theme="dark"] .map-canvas .maplibregl-ctrl-attrib-button { filter: inv
     position: fixed; left: 0; right: 0; bottom: 0; z-index: 1100;
     width: auto !important; max-height: 56dvh; height: auto;
     flex-direction: column;
-    border-left: 0; border-top: 1px solid var(--border-mid);
-    border-radius: 14px 14px 0 0;
-    box-shadow: 0 -12px 32px rgba(0, 0, 0, 0.28);
+    border-left: 0; border-top: 1px solid var(--border);
+    border-radius: 18px 18px 0 0;
+    box-shadow: 0 -10px 30px rgba(0, 0, 0, 0.22);
     padding-bottom: var(--safe-bottom);
     opacity: 1;
     transform: translateY(0);
@@ -1095,25 +1095,77 @@ body[data-theme="dark"] .map-canvas .maplibregl-ctrl-attrib-button { filter: inv
   .dossier.is-dragging { transition: none; }
   .dossier-handle { display: none; }
   .dossier-grabber {
-    display: flex; justify-content: center; align-items: center; flex-shrink: 0;
-    width: 100%; height: 28px; background: none; border: 0; cursor: grab;
+    position: absolute; top: 0; left: 0; right: 0; z-index: 8;
+    display: flex; justify-content: center; align-items: flex-start;
+    padding-top: 10px;
+    width: 100%; height: 36px; background: none; border: 0; cursor: grab;
+    border-radius: 18px 18px 0 0;
     touch-action: none;
   }
-  .dossier-grabber-bar { width: 40px; height: 5px; border-radius: 3px; background: var(--control-border-strong); }
-  .dossier-controls { top: 6px; right: 10px; }
+  .dossier-grabber:focus-visible { outline-offset: -3px; }
+  .dossier-grabber-bar {
+    position: relative; z-index: 1;
+    width: 38px; height: 4px; border-radius: 999px;
+    background: color-mix(in srgb, var(--surface) 68%, var(--text) 32%);
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.24), 0 0 0 1px color-mix(in srgb, var(--surface) 28%, transparent);
+    -webkit-backdrop-filter: blur(8px);
+    backdrop-filter: blur(8px);
+  }
+  .dossier-controls { top: 10px; right: 12px; }
   .dossier-expand-btn { display: none; }
   .dossier-close-btn {
     width: 40px; height: 40px; font-size: 22px; border-radius: 999px;
+    background: color-mix(in srgb, var(--surface) 76%, transparent);
+    border-color: var(--border-mid);
+    color: var(--text-soft);
+    -webkit-backdrop-filter: blur(12px) saturate(1.15);
+    backdrop-filter: blur(12px) saturate(1.15);
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.14);
+  }
+  .dossier-close-btn:hover {
+    background: color-mix(in srgb, var(--surface-2) 88%, transparent);
+    border-color: var(--border-strong);
+    color: var(--text);
   }
   .dossier-scroll { overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
   .record-body { padding: 4px 18px 22px; }
+  .record-body:first-child,
+  .record-img-wrap.is-error + .record-body { padding-top: 40px; }
   .record-title { font-size: 21px; padding-right: 36px; }
   .record-img-wrap { height: 180px; }
+  .record-img-wrap::after {
+    height: 30%;
+    background: linear-gradient(
+      to bottom,
+      transparent 0%,
+      color-mix(in srgb, var(--surface) 42%, transparent) 55%,
+      var(--surface) 100%
+    );
+  }
   .record-img { max-height: min(240px, 28vh); }
   .record-img-wrap[data-aspect="landscape"] .record-img { max-height: min(220px, 24vh); }
   .record-img-wrap[data-aspect="square"] .record-img { max-height: min(240px, 28vh); }
-  .record-img-wrap[data-aspect="portrait"] .record-img { max-height: min(280px, 32vh); }
+  .record-img-wrap[data-aspect="portrait"] {
+    padding: 36px 16px 8px;
+  }
+  .record-img-wrap[data-aspect="portrait"]::after { display: none; }
+  .record-img-wrap[data-aspect="portrait"] .record-img {
+    max-height: min(280px, 32vh);
+    border-radius: 10px;
+    box-shadow: none;
+  }
   .record-link { padding: 12px 16px; }
+
+  @media (prefers-contrast: more) {
+    .dossier,
+    .dossier.is-hidden { border-top-color: var(--control-border-strong); }
+    .dossier-grabber-bar { background: var(--control-border-strong); box-shadow: none; }
+    .dossier-close-btn {
+      background: var(--surface-2);
+      border-color: var(--control-border-strong);
+      color: var(--text);
+    }
+  }
 
   /* ── Search sheet: fields + the memorial index ── */
   .search-sheet:not([hidden]) {
@@ -1141,13 +1193,26 @@ body[data-theme="dark"] .map-canvas .maplibregl-ctrl-attrib-button { filter: inv
   .search-sheet-fields .topbar-input { padding-right: 14px; }
   .search-sheet-fields .topbar-input,
   .search-sheet-fields .topbar-select { font-size: 16px; min-height: 46px; width: 100%; }
+  .search-sheet-theme {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 4px 14px 8px; background: var(--surface);
+  }
+  .search-sheet-theme-label {
+    font-family: var(--sans); font-weight: 520; font-size: 12.5px; color: var(--text-soft);
+  }
+  .search-sheet-theme .theme-toggle { padding: 2px; gap: 2px; flex-shrink: 0; }
+  .search-sheet-theme .theme-btn {
+    min-width: 0; min-height: 32px; padding: 6px 10px; font-size: 11px; letter-spacing: 0.08em;
+  }
+  .search-sheet-theme .theme-btn.is-active {
+    background: var(--accent); color: var(--accent-ink); box-shadow: none;
+  }
   .search-sheet-links {
-    display: flex; gap: 8px; overflow-x: auto; padding: 4px 14px 12px;
+    display: flex; flex-wrap: wrap; gap: 8px; overflow-x: visible; padding: 4px 14px 12px;
     background: var(--surface); border-bottom: 1px solid var(--border);
-    scrollbar-width: none;
   }
   .sheet-link {
-    flex-shrink: 0; display: inline-flex; align-items: center; min-height: 36px; padding: 0 12px;
+    display: inline-flex; align-items: center; min-height: 36px; padding: 0 12px;
     background: var(--surface-2); border: 1px solid var(--control-border); color: var(--text-soft);
     font-family: var(--sans); font-weight: 520; font-size: 12.5px; letter-spacing: 0.02em; text-decoration: none; cursor: pointer;
   }
@@ -1159,6 +1224,22 @@ body[data-theme="dark"] .map-canvas .maplibregl-ctrl-attrib-button { filter: inv
   .search-sheet .ledger-cap, .search-sheet .ledger-scroll { min-width: 0; }
   .search-sheet .ledger-scroll { padding-bottom: var(--safe-bottom); overscroll-behavior: contain; }
   .search-sheet .ledger-entry { padding-top: 14px; padding-bottom: 14px; }
+
+  @media (max-height: 480px) {
+    .search-sheet:not([hidden]) {
+      overflow-y: auto;
+      overscroll-behavior: contain;
+      -webkit-overflow-scrolling: touch;
+    }
+    .search-sheet-head,
+    .search-sheet-fields,
+    .search-sheet-theme,
+    .search-sheet-links { flex-shrink: 0; }
+    .search-sheet-results { flex: 0 0 auto; min-height: auto; display: block; }
+    .search-sheet .ledger,
+    .search-sheet .ledger.is-collapsed { flex: 0 0 auto; overflow: visible; }
+    .search-sheet .ledger-scroll { flex: 0 0 auto; overflow-y: visible; overscroll-behavior: auto; }
+  }
 
   /* ── Catalog + institutions ── */
   .catalog { padding-top: var(--safe-top); }

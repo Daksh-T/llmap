@@ -292,6 +292,141 @@ describe("/api/legacies", () => {
 
     expect(payload.records[0].id).toBe(7);
   });
+
+  it("seeds shared payload from local snapshot on cold start without blocking on /api/legacies", async () => {
+    const older = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+    const newer = new Date().toISOString();
+    __resetCacheForTests({ fetch: FAST, snapshot: snapshotPayload([1, 2], older) });
+
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const seen: string[] = [];
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      seen.push(String(input));
+      await gate;
+      return Response.json(snapshotPayload([1, 2, 3], newer));
+    }) as typeof fetch;
+
+    // Must resolve before the gated /api/legacies fetch is released.
+    const [first, second] = await Promise.all([
+      getSharedLegaciesPayload("https://example.com"),
+      getSharedLegaciesPayload("https://example.com"),
+    ]);
+
+    expect(first.records).toHaveLength(2);
+    expect(second).toBe(first);
+    expect(seen).toEqual(["https://example.com/api/legacies"]);
+
+    release();
+    await __waitForRefreshForTests();
+
+    const refreshed = await getSharedLegaciesPayload("https://example.com");
+    expect(refreshed.records).toHaveLength(3);
+    expect(seen).toEqual(["https://example.com/api/legacies"]);
+  });
+
+  it("serves stale shared copy immediately after SHARED_REUSE_MS and refreshes once in the background", async () => {
+    const initialTime = Date.now();
+    const firstCopy = snapshotPayload([1, 2], new Date(initialTime - 60_000).toISOString());
+    const updatedCopy = snapshotPayload([1, 2, 3, 4], new Date(initialTime + 11 * 60_000).toISOString());
+    __resetCacheForTests({ fetch: FAST, snapshot: null });
+
+    let fetchCalls = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    globalThis.fetch = (async () => {
+      fetchCalls += 1;
+      if (fetchCalls === 1) return Response.json(firstCopy);
+      await gate;
+      return Response.json(updatedCopy);
+    }) as typeof fetch;
+
+    const realNow = Date.now;
+    try {
+      Date.now = () => initialTime;
+      const warm = await getSharedLegaciesPayload("https://example.com");
+      expect(warm.records).toHaveLength(2);
+      expect(fetchCalls).toBe(1);
+
+      // Expire the 10-minute SHARED_REUSE_MS window.
+      Date.now = () => initialTime + 10 * 60 * 1000 + 1;
+      const [staleA, staleB, staleC] = await Promise.all([
+        getSharedLegaciesPayload("https://example.com"),
+        getSharedLegaciesPayload("https://example.com"),
+        getSharedLegaciesPayload("https://example.com"),
+      ]);
+
+      expect(staleA).toBe(warm);
+      expect(staleB).toBe(warm);
+      expect(staleC).toBe(warm);
+      expect(fetchCalls).toBe(2);
+
+      release();
+      await __waitForRefreshForTests();
+
+      const fresh = await getSharedLegaciesPayload("https://example.com");
+      expect(fresh.records).toHaveLength(4);
+      expect(fetchCalls).toBe(2);
+    } finally {
+      Date.now = realNow;
+    }
+  });
+
+  it("preserves monotonic freshness when background shared refresh returns an older payload", async () => {
+    const now = Date.now();
+    const newerSnapshot = snapshotPayload([10, 20], new Date(now).toISOString());
+    const olderApi = snapshotPayload([10], new Date(now - 60 * 60 * 1000).toISOString());
+    __resetCacheForTests({ fetch: FAST, snapshot: newerSnapshot });
+
+    globalThis.fetch = (async () => Response.json(olderApi)) as typeof fetch;
+
+    const initial = await getSharedLegaciesPayload("https://example.com");
+    await __waitForRefreshForTests();
+    const after = await getSharedLegaciesPayload("https://example.com");
+
+    expect(initial.records).toHaveLength(2);
+    expect(after).toBe(initial);
+    expect(after.records).toHaveLength(2);
+  });
+
+  it("does not block on HTTP 401 from /api/legacies, applies backoff, and does not crawl upstream", async () => {
+    const old = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+    __resetCacheForTests({ fetch: FAST, snapshot: snapshotPayload([7, 8], old) });
+
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const seen: string[] = [];
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      seen.push(String(input));
+      await gate;
+      return new Response("Unauthorized", { status: 401 });
+    }) as typeof fetch;
+
+    // Must return immediately before the 401 response resolves.
+    const first = await getSharedLegaciesPayload("https://example.com");
+    expect(first.records).toHaveLength(2);
+    expect(seen).toEqual(["https://example.com/api/legacies"]);
+
+    release();
+    await __waitForRefreshForTests();
+
+    // Subsequent calls during backoff must not re-fetch /api/legacies or crawl upstream.
+    const second = await getSharedLegaciesPayload("https://example.com");
+    expect(second).toBe(first);
+    expect(seen).toEqual(["https://example.com/api/legacies"]);
+  });
+
+  it("still blocks on readThroughApi when snapshot is null and propagates upstream failure", async () => {
+    __resetCacheForTests({ fetch: FAST, snapshot: null });
+    const seen: string[] = [];
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      seen.push(String(input));
+      return new Response("Bad Gateway", { status: 502 });
+    }) as typeof fetch;
+
+    await expect(getSharedLegaciesPayload("https://example.com")).rejects.toThrow("HTTP 502");
+    expect(seen[0]).toBe("https://example.com/api/legacies");
+  });
 });
 
 function hydrateMapRecord(r: LegaciesMapRecord, itemBaseUrl: string, descriptions: Record<string, string>) {
