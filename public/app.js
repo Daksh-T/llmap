@@ -1,5 +1,6 @@
 import { createMapLibreEngine } from "/js/map-maplibre.js";
 import { buildLayout, proximityOrder, stackDisplayPosition } from "/js/layout.js";
+import { applySearchShortcutHint, handleGlobalSearchShortcut } from "/js/search-shortcut.js";
 
 /* ─────────────────────────────────────────────────────────
    LOCATING LEGACIES ATLAS
@@ -95,6 +96,7 @@ const el = {
   resultsNote: $("results-note"),
   searchFields: $("search-fields"),
   searchInput: $("search-input"),
+  searchShortcutHint: $("search-shortcut-hint"),
   typeFilter: $("type-filter"),
   topbarControls: document.querySelector(".topbar-controls"),
   themeDarkBtn: $("theme-dark-btn"),
@@ -880,7 +882,7 @@ function selectRecord(id, { pan = false, focusDetails = false, quiet = false, an
     }
     if (!quiet) announce(`Showing details for ${rec.title}`, announceDelay);
     if (focusDetails) {
-      requestAnimationFrame(() => $("record-title")?.focus({ preventScroll: true }));
+      $("record-title")?.focus({ preventScroll: true });
     }
   } else {
     if (!quiet) cancelAnnouncement();
@@ -897,13 +899,33 @@ function selectRecord(id, { pan = false, focusDetails = false, quiet = false, an
   if (updateUrl) syncUrl();
 }
 
+function isLedgerEntryFocusable(entry) {
+  return Boolean(
+    entry &&
+    entry.offsetParent !== null &&
+    !el.ledger.classList.contains("is-collapsed") &&
+    !el.ledger.inert,
+  );
+}
+
 function closeDetails() {
   const id = state.selectedId;
   selectRecord(null);
-  // Return focus to where the record lives in the index, if visible
+  // Return focus to where the record lives in the index, if visible and interactive
   const entry = el.resultsList.querySelector(`[data-id="${id}"]`);
-  if (entry && entry.offsetParent !== null) entry.focus({ preventScroll: true });
-  else engine?.focus();
+  if (isLedgerEntryFocusable(entry)) {
+    entry.focus({ preventScroll: true });
+    return;
+  }
+  if (engine?.keyboardTarget) {
+    engine.focus();
+    if (document.activeElement === engine.keyboardTarget) return;
+  }
+  if (el.ledgerToggle && el.ledgerToggle.offsetParent !== null) {
+    el.ledgerToggle.focus({ preventScroll: true });
+  } else {
+    el.mobileSearchBtn?.focus({ preventScroll: true });
+  }
 }
 
 function currentQuery() {
@@ -1025,17 +1047,17 @@ function applyLayout() {
   });
 }
 
-function openSearchSheet() {
+function openSearchSheet({ initialFocus = el.searchInput } = {}) {
   el.mobileSearchBtn.setAttribute("aria-expanded", "true");
   openDialog(el.searchSheet, {
-    initialFocus: el.searchInput,
+    initialFocus,
     onClose: () => el.mobileSearchBtn.setAttribute("aria-expanded", "false"),
   });
   requestAnimationFrame(() => scrollToActive("center"));
 }
 
-el.mobileSearchBtn.addEventListener("click", openSearchSheet);
-el.filterChipOpen.addEventListener("click", openSearchSheet);
+el.mobileSearchBtn.addEventListener("click", () => openSearchSheet());
+el.filterChipOpen.addEventListener("click", () => openSearchSheet());
 el.filterChipClear.addEventListener("click", () => {
   clearFilters();
   el.mobileSearchBtn.focus();
@@ -1294,6 +1316,12 @@ el.instBackdrop.addEventListener("click", () => closeDialog(el.instModal));
 
 /* ── Global keyboard ─────────────────────────────────── */
 
+applySearchShortcutHint({
+  hintEl: el.searchShortcutHint,
+  searchInput: el.searchInput,
+  mobileSearchBtn: el.mobileSearchBtn,
+});
+
 document.addEventListener("keydown", (event) => {
   if (dialogStack.length) return;
 
@@ -1304,11 +1332,16 @@ document.addEventListener("keydown", (event) => {
     return;
   }
 
-  // "/" jumps to search, like many sites
-  if (event.key === "/" && !isTypingTarget(event.target)) {
-    event.preventDefault();
-    if (isMobile()) openSearchSheet();
-    else el.searchInput.focus();
+  // Ctrl+K / Meta+K jumps to search without intercepting single-character keys
+  if (
+    handleGlobalSearchShortcut(event, {
+      hasOpenDialog: dialogStack.length > 0,
+      isTypingTarget,
+      isMobile,
+      openSearchSheet,
+      focusSearchInput: () => el.searchInput.focus(),
+    })
+  ) {
     return;
   }
 
@@ -1316,6 +1349,8 @@ document.addEventListener("keydown", (event) => {
   if (isTypingTarget(event.target)) return;
   // Arrow keys pan the map when it has focus
   if (engine && event.target === engine.keyboardTarget) return;
+  // Keep arrow keys inside the dossier for native scrolling and handle interaction
+  if (event.target instanceof Node && el.dossier.contains(event.target)) return;
   if (!state.filtered.length) return;
 
   const currentIndex = state.filtered.findIndex((entry) => entry.id === state.selectedId);
@@ -1325,7 +1360,17 @@ document.addEventListener("keydown", (event) => {
   if (nextIndex === currentIndex) return;
 
   event.preventDefault();
-  selectRecord(state.filtered[nextIndex].id, { pan: true });
+  const nextId = state.filtered[nextIndex].id;
+  selectRecord(nextId, { pan: true });
+  const active = document.activeElement;
+  if (!active || active === document.body || !active.isConnected) {
+    const entry = el.resultsList.querySelector(`[data-id="${nextId}"]`);
+    if (isLedgerEntryFocusable(entry)) {
+      entry.focus({ preventScroll: true });
+    } else {
+      requestAnimationFrame(() => $("record-title")?.focus({ preventScroll: true }));
+    }
+  }
 });
 
 /* ═══════════════════════════════════════════════════════
@@ -1433,6 +1478,27 @@ el.ledgerToggle.addEventListener("click", () => {
 });
 
 el.dossierClose.addEventListener("click", closeDetails);
+
+for (const link of document.querySelectorAll(".skip-link")) {
+  link.addEventListener("click", (event) => {
+    const href = link.getAttribute("href");
+    if (href === "#map") {
+      event.preventDefault();
+      if (engine) engine.focus();
+      if (document.activeElement !== engine?.keyboardTarget) {
+        mapContainer?.focus({ preventScroll: true });
+      }
+    } else if (href === "#results-list") {
+      event.preventDefault();
+      if (isMobile()) {
+        openSearchSheet({ initialFocus: el.resultsList });
+      } else {
+        setLedgerOpen(true);
+        el.resultsList.focus({ preventScroll: true });
+      }
+    }
+  });
+}
 
 /* ── Data ─────────────────────────────────────────────
    1. /data/legacies-map.json — compact static snapshot written at build time,
