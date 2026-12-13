@@ -26,6 +26,7 @@ const MIN_RETAINED_RATIO = 0.5;
 const STALE_TTL_SECONDS = 60 * 5;
 // How long a function that reads through /api/legacies reuses what it got.
 const SHARED_REUSE_MS = 10 * 60 * 1000;
+const SHARED_BACKOFF_MS = SHARED_REUSE_MS;
 const SHARED_TIMEOUT_MS = 15_000;
 const SNAPSHOT_PATH = join("public", "data", "legacies.json");
 
@@ -50,7 +51,7 @@ const RUNTIME_FETCH: Required<FetchOptions> = {
 
 type UpstreamItem = Record<string, any>;
 
-type LegaciesRecord = {
+export type LegaciesRecord = {
   id: number;
   title: string;
   description: string | null;
@@ -68,6 +69,10 @@ type LegaciesRecord = {
   label: string | null;
   people: string[];
   image: string | null;
+  /** Medium (or square) thumbnail derivative URL; omitted when identical to image. */
+  thumb?: string | null;
+  /** Square thumbnail derivative URL; omitted when identical to image or thumb. */
+  square?: string | null;
   itemUrl: string;
   /** Last edit in the source collection (ISO 8601); absent in older snapshots. */
   modified?: string | null;
@@ -83,6 +88,111 @@ export type LegaciesPayload = {
   };
   records: LegaciesRecord[];
 };
+
+export type LegaciesMapRecord = {
+  id: number;
+  title: string;
+  lat: number;
+  lng: number;
+  classification: string | null;
+  types: string[];
+  contexts: string[];
+  periods: string[];
+  spatial: string | null;
+  place: string | null;
+  label?: string | null;
+  people: string[];
+  image: string | null;
+  thumb?: string | null;
+  square?: string | null;
+  itemUrl?: string;
+};
+
+export type LegaciesMapPayload = {
+  meta: LegaciesPayload["meta"] & {
+    itemBaseUrl: string;
+  };
+  records: LegaciesMapRecord[];
+};
+
+export type LegaciesDescriptionsPayload = {
+  meta: {
+    fetchedAt: string;
+  };
+  descriptions: Record<string, string>;
+};
+
+function inferItemBaseUrl(records: LegaciesRecord[]): string {
+  for (const r of records) {
+    if (typeof r.itemUrl === "string") {
+      const suffix = `/${r.id}`;
+      if (r.itemUrl.endsWith(suffix)) {
+        return r.itemUrl.slice(0, -suffix.length);
+      }
+    }
+  }
+  return PRIMARY_SOURCE.siteItemUrl;
+}
+
+export function toMapPayload(payload: LegaciesPayload): LegaciesMapPayload {
+  const itemBaseUrl = inferItemBaseUrl(payload.records);
+  return {
+    meta: {
+      ...payload.meta,
+      itemBaseUrl,
+    },
+    records: payload.records.map((r) => {
+      const compact: LegaciesMapRecord = {
+        id: r.id,
+        title: r.title,
+        lat: r.lat,
+        lng: r.lng,
+        classification: r.classification,
+        types: r.types,
+        contexts: r.contexts,
+        periods: r.periods,
+        spatial: r.spatial,
+        place: r.place,
+        people: r.people,
+        image: r.image,
+      };
+      if (r.thumb) {
+        compact.thumb = r.thumb;
+      }
+      if (r.square) {
+        compact.square = r.square;
+      }
+      const fallbackLabel = r.place ?? r.spatial ?? null;
+      if (r.label != null && r.label !== fallbackLabel) {
+        compact.label = r.label;
+      }
+      if (r.itemUrl && r.itemUrl !== `${itemBaseUrl}/${r.id}`) {
+        compact.itemUrl = r.itemUrl;
+      }
+      return compact;
+    }),
+  };
+}
+
+export function toDescriptionsPayload(payload: LegaciesPayload): LegaciesDescriptionsPayload {
+  const descriptions: Record<string, string> = {};
+  for (const r of payload.records) {
+    if (r.description) {
+      descriptions[String(r.id)] = r.description;
+    }
+  }
+  return {
+    meta: {
+      fetchedAt: payload.meta.fetchedAt,
+    },
+    descriptions,
+  };
+}
+
+export function cacheControlForPayload(payload: LegaciesPayload): string {
+  const fresh = Date.parse(payload.meta.fetchedAt) + FRESH_TTL_MS > Date.now();
+  return `public, max-age=60, s-maxage=${fresh ? FRESH_TTL_SECONDS : STALE_TTL_SECONDS}, stale-while-revalidate=${STALE_WHILE_REVALIDATE_SECONDS}`;
+}
 
 function getDisplayValue(values?: any[]): string | null {
   if (!values?.length) return null;
@@ -228,7 +338,7 @@ function parseIsoDate(value: unknown) {
   return Number.isFinite(time) ? new Date(time).toISOString() : null;
 }
 
-function normalizeRecord(item: UpstreamItem, siteItemUrl: string): LegaciesRecord | null {
+export function normalizeRecord(item: UpstreamItem, siteItemUrl: string): LegaciesRecord | null {
   const id = parseRecordId(item["o:id"]);
   if (id == null) return null;
 
@@ -254,6 +364,15 @@ function normalizeRecord(item: UpstreamItem, siteItemUrl: string): LegaciesRecor
   const people = getDisplayValues(item["bio:agent"]);
   const label = marker?.["o-module-mapping:label"] ?? place ?? spatial ?? null;
 
+  const thumbs = item["thumbnail_display_urls"];
+  const large = typeof thumbs?.large === "string" && thumbs.large ? thumbs.large : null;
+  const medium = typeof thumbs?.medium === "string" && thumbs.medium ? thumbs.medium : null;
+  const squareUrl = typeof thumbs?.square === "string" && thumbs.square ? thumbs.square : null;
+  const image = large ?? medium ?? squareUrl ?? null;
+  const thumbCandidate = medium ?? squareUrl ?? null;
+  const thumb = thumbCandidate && thumbCandidate !== image ? thumbCandidate : undefined;
+  const square = squareUrl && squareUrl !== image && squareUrl !== thumb ? squareUrl : undefined;
+
   return {
     id,
     title,
@@ -271,11 +390,9 @@ function normalizeRecord(item: UpstreamItem, siteItemUrl: string): LegaciesRecor
     place,
     label,
     people,
-    image:
-      item["thumbnail_display_urls"]?.large ??
-      item["thumbnail_display_urls"]?.medium ??
-      item["thumbnail_display_urls"]?.square ??
-      null,
+    image,
+    ...(thumb ? { thumb } : {}),
+    ...(square ? { square } : {}),
     itemUrl: `${siteItemUrl}/${id}`,
     modified: parseIsoDate(item["o:modified"]?.["@value"] ?? item["o:created"]?.["@value"]),
   };
@@ -379,10 +496,12 @@ let freshUntil = 0;
 let nextRefreshAt = 0;
 let refreshing: Promise<LegaciesPayload> | null = null;
 let snapshotLoad: Promise<LegaciesPayload | null> | null = null;
+let localSnapshotLoad: Promise<LegaciesPayload | null> | null = null;
 let snapshotOverride: { value: LegaciesPayload | null } | null = null;
 let fetchOptions: FetchOptions = {};
+let cacheEpoch = 0;
 
-async function readSnapshot(origin?: string): Promise<LegaciesPayload | null> {
+async function readLocalSnapshot(): Promise<LegaciesPayload | null> {
   if (snapshotOverride) return snapshotOverride.value;
 
   for (const path of [join(process.cwd(), SNAPSHOT_PATH), join(import.meta.dir ?? ".", "..", SNAPSHOT_PATH)]) {
@@ -391,6 +510,24 @@ async function readSnapshot(origin?: string): Promise<LegaciesPayload | null> {
       if (isValidPayload(parsed)) return parsed;
     } catch {}
   }
+
+  return null;
+}
+
+function loadLocalSnapshot(): Promise<LegaciesPayload | null> {
+  const epoch = cacheEpoch;
+  localSnapshotLoad ??= readLocalSnapshot().then((snapshot) => {
+    if (epoch === cacheEpoch && !snapshot) localSnapshotLoad = null;
+    return snapshot;
+  });
+  return localSnapshotLoad;
+}
+
+async function readSnapshot(origin?: string): Promise<LegaciesPayload | null> {
+  if (snapshotOverride) return snapshotOverride.value;
+
+  const local = await readLocalSnapshot();
+  if (local) return local;
 
   if (origin) {
     try {
@@ -422,8 +559,9 @@ function adopt(payload: LegaciesPayload) {
 }
 
 function keepAlive(promise: Promise<unknown>) {
+  const settled = promise.catch(() => {});
   const context = (globalThis as any)[Symbol.for("@vercel/request-context")]?.get?.();
-  context?.waitUntil?.(promise.catch(() => {}));
+  context?.waitUntil?.(settled);
 }
 
 function refresh(): Promise<LegaciesPayload> {
@@ -474,64 +612,109 @@ export async function getLegaciesPayload(origin?: string): Promise<LegaciesPaylo
 
 let sharedCopy: LegaciesPayload | null = null;
 let sharedCheckedAt = 0;
+let sharedNextRefreshAt = 0;
 let sharedLoad: Promise<LegaciesPayload> | null = null;
+
+async function fetchSharedFromApi(origin: string): Promise<LegaciesPayload> {
+  const response = await fetch(new URL("/api/legacies", origin), {
+    signal: AbortSignal.timeout(SHARED_TIMEOUT_MS),
+  });
+  if (!response.ok) {
+    throw new Error(`HTTP ${response.status}`);
+  }
+  const payload = await response.json();
+  if (!isValidPayload(payload)) {
+    throw new Error("invalid payload");
+  }
+  return payload;
+}
 
 async function readThroughApi(origin: string): Promise<LegaciesPayload> {
   try {
-    const response = await fetch(new URL("/api/legacies", origin), {
-      signal: AbortSignal.timeout(SHARED_TIMEOUT_MS),
-    });
-    if (response.ok) {
-      const payload = await response.json();
-      if (isValidPayload(payload)) return payload;
-    }
+    return await fetchSharedFromApi(origin);
   } catch {}
   return getLegaciesPayload(origin);
 }
 
-/**
- * For other functions (the SEO pages): reads /api/legacies through the CDN,
- * so only the API route ever crawls the upstream. Each copy is reused for a
- * few minutes. If the API can't be reached (e.g. a protected preview), this
- * uses the same last-known-good logic as the API route.
- */
-export async function getSharedLegaciesPayload(origin: string): Promise<LegaciesPayload> {
-  if (sharedCopy && Date.now() - sharedCheckedAt < SHARED_REUSE_MS) return sharedCopy;
-  sharedLoad ??= readThroughApi(origin)
+function refreshShared(origin: string, fallbackToLive: boolean): Promise<LegaciesPayload> {
+  const epoch = cacheEpoch;
+  sharedLoad ??= (fallbackToLive ? readThroughApi(origin) : fetchSharedFromApi(origin))
     .then((payload) => {
+      if (epoch !== cacheEpoch) return payload;
       if (!sharedCopy || Date.parse(payload.meta.fetchedAt) >= Date.parse(sharedCopy.meta.fetchedAt)) {
         sharedCopy = payload;
       }
       sharedCheckedAt = Date.now();
+      sharedNextRefreshAt = 0;
       return sharedCopy!;
     })
     .catch((error) => {
-      if (sharedCopy) return sharedCopy;
+      if (epoch === cacheEpoch) {
+        if (sharedCopy) {
+          sharedNextRefreshAt = Date.now() + SHARED_BACKOFF_MS * (0.5 + Math.random());
+          if (!fallbackToLive) {
+            console.warn(`[legacies] shared refresh failed: ${error instanceof Error ? error.message : error}`);
+          }
+          return sharedCopy;
+        }
+      }
       throw error;
     })
     .finally(() => {
-      sharedLoad = null;
+      if (epoch === cacheEpoch) {
+        sharedLoad = null;
+      }
     });
   return sharedLoad;
+}
+
+/**
+ * For other functions (the SEO pages): seeds from the bundled local snapshot
+ * on cold start and reuses each in-memory copy for a few minutes, refreshing
+ * asynchronously through /api/legacies so only the API route ever crawls the
+ * upstream. Only blocks on readThroughApi when neither an in-memory copy nor a
+ * local snapshot exists.
+ */
+export async function getSharedLegaciesPayload(origin: string): Promise<LegaciesPayload> {
+  if (sharedCopy && Date.now() - sharedCheckedAt < SHARED_REUSE_MS) return sharedCopy;
+
+  if (!sharedCopy) {
+    const snapshot = await loadLocalSnapshot();
+    if (snapshot && !sharedCopy) {
+      sharedCopy = snapshot;
+    }
+  }
+
+  if (sharedCopy) {
+    if (!sharedLoad && Date.now() >= sharedNextRefreshAt) {
+      keepAlive(refreshShared(origin, false));
+    }
+    return sharedCopy;
+  }
+
+  return refreshShared(origin, true);
 }
 
 export function __resetCacheForTests(
   config: { snapshot?: LegaciesPayload | null; fetch?: FetchOptions } = {},
 ) {
+  cacheEpoch += 1;
   lastGood = null;
   freshUntil = 0;
   nextRefreshAt = 0;
   refreshing = null;
   snapshotLoad = null;
+  localSnapshotLoad = null;
   snapshotOverride = { value: config.snapshot ?? null };
   sharedCopy = null;
   sharedCheckedAt = 0;
+  sharedNextRefreshAt = 0;
   sharedLoad = null;
   fetchOptions = config.fetch ?? {};
 }
 
-export function __waitForRefreshForTests() {
-  return refreshing?.catch(() => {}) ?? Promise.resolve();
+export async function __waitForRefreshForTests() {
+  await Promise.all([refreshing?.catch(() => {}), sharedLoad?.catch(() => {})]);
 }
 
 export default {

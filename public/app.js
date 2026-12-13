@@ -1,5 +1,6 @@
 import { createMapLibreEngine } from "/js/map-maplibre.js";
 import { buildLayout, proximityOrder, stackDisplayPosition } from "/js/layout.js";
+import { buildHaystack, recordsEqual } from "/js/records.js";
 import { applySearchShortcutHint, handleGlobalSearchShortcut } from "/js/search-shortcut.js";
 
 /* ─────────────────────────────────────────────────────────
@@ -24,9 +25,24 @@ const prefersReducedMotion = () => reducedMotionMQ.matches;
 const mapContainer = document.getElementById("map");
 let engine = null;
 
-const configPromise = fetch("/api/config")
-  .then((res) => (res.ok ? res.json() : {}))
-  .catch(() => ({}));
+let cartoApiKeyPromise = null;
+
+function getCartoApiKey() {
+  if (!cartoApiKeyPromise) {
+    const request = fetch("/api/config")
+      .then((res) => (res.ok ? res.json() : {}))
+      .then((config) => (typeof config?.cartoApiKey === "string" ? config.cartoApiKey : ""))
+      .catch(() => "");
+    let timer;
+    cartoApiKeyPromise = Promise.race([
+      request,
+      new Promise((resolve) => {
+        timer = setTimeout(() => resolve(""), 2500);
+      }),
+    ]).finally(() => clearTimeout(timer));
+  }
+  return cartoApiKeyPromise;
+}
 
 function setMapMoving(moving) {
   // Hide the grain overlay while the map moves: it blends with every pixel
@@ -36,12 +52,11 @@ function setMapMoving(moving) {
   else setMapMoving.timer = setTimeout(() => document.body.classList.remove("is-map-moving"), 120);
 }
 
-async function createEngine() {
-  const config = await Promise.race([configPromise, new Promise((r) => setTimeout(() => r({}), 2500))]);
+function createEngine() {
   return createMapLibreEngine(mapContainer, {
     theme: document.body.dataset.theme || "dark",
     hoverTooltips: hoverMQ.matches,
-    cartoApiKey: config.cartoApiKey || "",
+    getCartoApiKey,
     onMarkerClick: handleMarkerClick,
     onMoveStart: () => setMapMoving(true),
     onMoveEnd: () => {
@@ -71,6 +86,12 @@ const state = {
   loaded: false,
 };
 
+const descriptionsState = {
+  status: "idle", // "idle" | "loading" | "loaded" | "error"
+  promise: null,
+  byId: null,
+};
+
 const THEMES = ["dark", "light"];
 const THEME_STORAGE_KEY = "llmap-theme";
 
@@ -93,6 +114,7 @@ const el = {
   searchShortcutHint: $("search-shortcut-hint"),
   typeFilter: $("type-filter"),
   topbarControls: document.querySelector(".topbar-controls"),
+  themeToggle: document.querySelector(".theme-toggle"),
   themeDarkBtn: $("theme-dark-btn"),
   themeLightBtn: $("theme-light-btn"),
   srStatus: $("sr-status"),
@@ -103,6 +125,7 @@ const el = {
   mobileSearchBtn: $("mobile-search-btn"),
   searchSheet: $("search-sheet"),
   searchSheetFields: $("search-sheet-fields"),
+  searchSheetTheme: $("search-sheet-theme"),
   searchSheetResults: $("search-sheet-results"),
   searchSheetClose: $("search-sheet-close"),
   filterChip: $("filter-chip"),
@@ -142,14 +165,6 @@ function typeColor(t) {
 }
 
 /* ── Helpers ──────────────────────────────────────────── */
-
-function buildHaystack(r) {
-  if (r._hay) return r._hay;
-  r._hay = [r.title, r.description, r.place, r.label, r.spatial,
-    ...(r.types || []), ...(r.contexts || []), ...(r.periods || []), ...(r.people || [])]
-    .filter(Boolean).join(" ").toLowerCase();
-  return r._hay;
-}
 
 function esc(v) {
   return String(v)
@@ -234,11 +249,8 @@ function applyTheme(theme, { persist = true } = {}) {
 }
 
 function resolveInitialTheme() {
-  // Phones have no theme switch, so they always follow the system setting.
-  if (!isMobile()) {
-    const storedTheme = readStoredTheme();
-    if (THEMES.includes(storedTheme)) return storedTheme;
-  }
+  const storedTheme = readStoredTheme();
+  if (THEMES.includes(storedTheme)) return storedTheme;
   return mq("(prefers-color-scheme: light)").matches ? "light" : "dark";
 }
 
@@ -542,8 +554,13 @@ function renderFeature(rec) {
   const typeValues = rec.types?.length ? rec.types : (rec.type ? [rec.type] : []);
   const contextValues = rec.contexts?.length ? rec.contexts : (rec.scope ? [rec.scope] : []);
   const periodValues = rec.periods?.length ? rec.periods : (rec.temporal ? [rec.temporal] : []);
-  const fullDesc = rec.description || "No public description was provided in the source record.";
-  const clipped  = fullDesc.length > DESC_LIMIT;
+  const fullDesc = rec.description
+    || (descriptionsState.status === "error"
+      ? "Description is currently unavailable. Open the source record for full details."
+      : descriptionsState.status !== "loaded"
+        ? "Loading description…"
+        : "No public description was provided in the source record.");
+  const clipped  = Boolean(rec.description) && fullDesc.length > DESC_LIMIT;
   const preview  = clipped ? fullDesc.slice(0, DESC_LIMIT).trimEnd() + "…" : fullDesc;
 
   const cachedDim = rec.image ? imageDimensions.get(rec.image) : null;
@@ -957,6 +974,7 @@ function selectRecord(id, { pan = false, focusDetails = false, quiet = false, an
   renderMarkers();
 
   if (rec) {
+    ensureDescriptions();
     setDossierOpen(true);
     if (!isMobile()) {
       const wasCollapsed = el.ledger.classList.contains("is-collapsed");
@@ -1036,8 +1054,8 @@ function applyFilters({ fit = true, silent = false, announceDelay = FILTER_ANNOU
   hasActiveFilters = isFiltered;
   const fitView = fit && isFiltered;
   state.filtered = state.records.filter((r) => {
-    const hay = buildHaystack(r);
-    return (!q || hay.includes(q)) && (t === "all" || (r.types?.length ? r.types.includes(t) : r.type === t));
+    if (t !== "all" && !(r.types?.length ? r.types.includes(t) : r.type === t)) return false;
+    return !q || buildHaystack(r).includes(q);
   });
 
   // Nearby memorials sit next to each other in the index, stacks in one run
@@ -1123,6 +1141,7 @@ function applyLayout() {
   const dossierOpen = !el.dossier.classList.contains("is-hidden");
   if (isMobile()) {
     el.searchSheetFields.append(el.searchFields);
+    if (el.themeToggle && el.searchSheetTheme) el.searchSheetTheme.append(el.themeToggle);
     el.searchSheetResults.append(el.ledger);
     el.ledger.removeAttribute("inert");
     el.ledger.classList.remove("is-collapsed");
@@ -1155,6 +1174,7 @@ function applyLayout() {
     if (el.dossier.parentElement !== el.workspace) el.workspace.append(el.dossier);
     syncDossierDialogAttrs(false);
     el.topbarControls.prepend(el.searchFields);
+    if (el.themeToggle) el.topbarControls.append(el.themeToggle);
     el.workspace.prepend(el.ledger);
     setLedgerOpen(state.selectedId != null);
     syncInert();
@@ -1199,7 +1219,6 @@ $("sheet-inst-btn").addEventListener("click", () => openInstitutions());
 
 mobileMQ.addEventListener?.("change", () => {
   applyLayout();
-  applyTheme(resolveInitialTheme(), { persist: false });
 });
 
 /* ── Bottom-sheet gestures (mobile) ───────────────────── */
@@ -1296,8 +1315,9 @@ function renderCatalogCards(list, { announceStatus = false, isFiltered = list.le
     if (recordId == null) return "";
     const siteLabel = r.label || r.place || r.spatial || null;
     const showRecordTitle = siteLabel && siteLabel !== r.title;
-    const thumb = r.image
-      ? `<img class="cat-thumb" src="${esc(r.image)}" alt="" loading="lazy" decoding="async" />`
+    const thumbUrl = r.thumb ?? r.square ?? r.image;
+    const thumb = thumbUrl
+      ? `<img class="cat-thumb" src="${esc(thumbUrl)}" alt="" loading="lazy" decoding="async" />`
       : `<span class="cat-placeholder" aria-hidden="true"><span class="cat-ph-dot" style="background:${typeColor(r.type)}"></span></span>`;
     return `
       <li class="cat-item">
@@ -1349,6 +1369,7 @@ el.catalogSearch.addEventListener("input", () => {
   catalogSearchTimer = setTimeout(() => {
     catalogSearchTimer = 0;
     const q = el.catalogSearch.value.trim().toLowerCase();
+    if (q) ensureDescriptions();
     const list = q ? state.records.filter((r) => buildHaystack(r).includes(q)) : state.records;
     renderCatalogCards(list, { announceStatus: true, isFiltered: Boolean(q) });
   }, 120);
@@ -1362,7 +1383,7 @@ el.catalogClose.addEventListener("click", () => closeDialog(el.catalog));
 );
 
 mq("(prefers-color-scheme: light)").addEventListener?.("change", (event) => {
-  if (readStoredTheme() && !isMobile()) return;
+  if (THEMES.includes(readStoredTheme())) return;
   applyTheme(event.matches ? "light" : "dark", { persist: false });
 });
 
@@ -1617,6 +1638,7 @@ document.addEventListener("keydown", (event) => {
    ═══════════════════════════════════════════════════════ */
 
 el.searchInput.addEventListener("input", () => {
+  if (el.searchInput.value.trim()) ensureDescriptions();
   clearTimeout(searchInputTimer);
   searchInputTimer = setTimeout(() => applyFilters(), 120);
 });
@@ -1654,13 +1676,17 @@ for (const link of document.querySelectorAll(".skip-link")) {
 }
 
 /* ── Data ─────────────────────────────────────────────
-   1. /data/legacies.json — static snapshot written at build time, served
-      straight from the CDN (and preloaded by index.html). Instant.
-   2. /api/legacies — live, CDN-cached with long stale-while-revalidate.
+   1. /data/legacies-map.json — compact static snapshot written at build time,
+      served straight from the CDN (and preloaded by index.html). Instant.
+   2. /api/legacies-map — live compact projection, CDN-cached.
+   3. /api/legacies — full legacy fallback.
+   Archival descriptions load lazily from /data/legacies-descriptions.json
+   (fallback /api/legacies-descriptions) on idle, search, or dossier open.
    A snapshot older than SNAPSHOT_MAX_AGE is refreshed in the background.
    ───────────────────────────────────────────────────── */
 
 const SNAPSHOT_MAX_AGE_MS = 6 * 60 * 60 * 1000;
+const DEFAULT_ITEM_BASE_URL = "https://locatinglegacies.org/s/hub/item";
 
 async function fetchJson(url) {
   const res = await fetch(url);
@@ -1670,11 +1696,120 @@ async function fetchJson(url) {
   return body;
 }
 
+async function fetchDescriptionsJson(url) {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`${url} → ${res.status}`);
+  const body = await res.json();
+  if (!body || typeof body.descriptions !== "object" || body.descriptions === null) {
+    throw new Error(`${url} → bad descriptions payload`);
+  }
+  return body;
+}
+
+function hydrateRecord(r, itemBaseUrl) {
+  const types = Array.isArray(r.types) ? r.types : (r.type ? [r.type] : []);
+  const contexts = Array.isArray(r.contexts) ? r.contexts : (r.scope ? [r.scope] : []);
+  const periods = Array.isArray(r.periods) ? r.periods : (r.temporal ? [r.temporal] : []);
+  const place = r.place ?? null;
+  const spatial = r.spatial ?? null;
+  const hasDesc = Object.prototype.hasOwnProperty.call(r, "description");
+  return {
+    ...r,
+    types,
+    type: r.type ?? types[0] ?? null,
+    contexts,
+    scope: r.scope ?? contexts[0] ?? null,
+    periods,
+    temporal: r.temporal ?? periods[0] ?? null,
+    place,
+    spatial,
+    label: r.label ?? place ?? spatial ?? null,
+    itemUrl: r.itemUrl || `${itemBaseUrl}/${r.id}`,
+    description: hasDesc
+      ? r.description
+      : descriptionsState.byId
+        ? (descriptionsState.byId[String(r.id)] ?? null)
+        : null,
+  };
+}
+
+function mergeDescriptions(descriptions) {
+  descriptionsState.byId = descriptions;
+  descriptionsState.status = "loaded";
+  for (const r of state.records) {
+    r.description = descriptions[String(r.id)] ?? null;
+    delete r._hay;
+  }
+  if (state.loaded) {
+    if (currentQuery()) {
+      applyFilters({ fit: false });
+    }
+    if (isDialogOpen(el.catalog)) {
+      const q = el.catalogSearch.value.trim().toLowerCase();
+      if (q) {
+        renderCatalogCards(state.records.filter((r) => buildHaystack(r).includes(q)), {
+          announceStatus: true,
+          isFiltered: true,
+        });
+      }
+    }
+    if (state.selectedId != null) {
+      const rec = state.records.find((r) => r.id === state.selectedId);
+      if (rec) renderFeature(rec);
+    }
+  }
+}
+
+function ensureDescriptions({ preferApi = false, force = false } = {}) {
+  if (!force) {
+    if (descriptionsState.status === "loaded") return Promise.resolve(descriptionsState.byId);
+    if (descriptionsState.status === "error") return Promise.resolve(null);
+    if (descriptionsState.promise) return descriptionsState.promise;
+  }
+
+  descriptionsState.status = "loading";
+  const loader = (async () => {
+    try {
+      let body;
+      if (!preferApi) {
+        try {
+          body = await fetchDescriptionsJson("/data/legacies-descriptions.json");
+        } catch {}
+      }
+      if (!body) {
+        body = await fetchDescriptionsJson("/api/legacies-descriptions");
+      }
+      mergeDescriptions(body.descriptions);
+      return body.descriptions;
+    } catch (err) {
+      console.warn("Failed to load descriptions:", err);
+      descriptionsState.status = "error";
+      if (state.loaded && state.selectedId != null) {
+        const rec = state.records.find((r) => r.id === state.selectedId);
+        if (rec) renderFeature(rec);
+      }
+      return null;
+    } finally {
+      if (descriptionsState.promise === loader) {
+        descriptionsState.promise = null;
+      }
+    }
+  })();
+
+  descriptionsState.promise = loader;
+  return loader;
+}
+
 async function loadInitialData() {
   try {
-    const snapshot = await fetchJson("/data/legacies.json");
+    const snapshot = await fetchJson("/data/legacies-map.json");
     if (snapshot.records.length) return { payload: snapshot, fromSnapshot: true };
   } catch {}
+  try {
+    return { payload: await fetchJson("/api/legacies-map"), fromSnapshot: false };
+  } catch (err) {
+    console.warn("Falling back to /api/legacies:", err);
+  }
   try {
     return { payload: await fetchJson("/api/legacies"), fromSnapshot: false };
   } catch (err) {
@@ -1690,10 +1825,20 @@ function applyMeta(meta) {
   el.fetchedAt.textContent = `Synced ${fmtDate(meta.fetchedAt)}`;
 }
 
-function applyRecords(records) {
-  state.records = records;
+function applyRecords(records, meta) {
+  const itemBaseUrl = meta?.itemBaseUrl || DEFAULT_ITEM_BASE_URL;
+  if (records.some((r) => Object.prototype.hasOwnProperty.call(r, "description"))) {
+    const byId = {};
+    for (const r of records) {
+      if (r.description) byId[String(r.id)] = r.description;
+    }
+    descriptionsState.byId = byId;
+    descriptionsState.status = "loaded";
+  }
+  const hydrated = records.map((r) => hydrateRecord(r, itemBaseUrl));
+  state.records = hydrated;
   lastCatalogIds = null;
-  const types = [...new Set(records.flatMap((r) => r.types?.length ? r.types : (r.type ? [r.type] : [])))].sort();
+  const types = [...new Set(hydrated.flatMap((r) => r.types?.length ? r.types : (r.type ? [r.type] : [])))].sort();
   const current = el.typeFilter.value;
   el.typeFilter.innerHTML =
     `<option value="all">All types</option>` +
@@ -1704,18 +1849,22 @@ function applyRecords(records) {
 
 async function refreshInBackground(previous) {
   try {
-    const live = await fetchJson("/api/legacies");
+    const live = await fetchJson("/api/legacies-map");
     if (Date.parse(live.meta.fetchedAt) < Date.parse(previous.meta.fetchedAt)) return;
-    if (JSON.stringify(live.records) === JSON.stringify(previous.records)) {
+    if (recordsEqual(live.records, previous.records)) {
       applyMeta(live.meta);
       return;
     }
     const selected = state.selectedId;
-    applyRecords(live.records);
+    const hadDescriptions = descriptionsState.status === "loaded";
+    applyRecords(live.records, live.meta);
     applyMeta(live.meta);
     applyFilters({ fit: false, silent: true });
     if (selected != null && state.records.some((r) => r.id === selected)) {
       selectRecord(selected, { quiet: true, updateUrl: false });
+    }
+    if (hadDescriptions) {
+      await ensureDescriptions({ preferApi: true, force: true });
     }
   } catch (err) {
     console.warn("Background refresh failed:", err);
@@ -1725,7 +1874,7 @@ async function refreshInBackground(previous) {
 const dataReady = (async () => {
   try {
     const { payload, fromSnapshot } = await loadInitialData();
-    const types = applyRecords(payload.records);
+    const types = applyRecords(payload.records, payload.meta);
     applyMeta(payload.meta);
 
     // Restore a shared link: ?q=…&type=…&id=…
@@ -1739,10 +1888,15 @@ const dataReady = (async () => {
     if (initial.id && state.records.some((r) => r.id === initial.id)) {
       selectRecord(initial.id, { updateUrl: false });
     }
+    if (initial.q) {
+      ensureDescriptions();
+    }
+
+    const idle = window.requestIdleCallback || ((fn) => setTimeout(fn, 1500));
+    idle(() => ensureDescriptions());
 
     const age = Date.now() - new Date(payload.meta.fetchedAt).getTime();
     if (fromSnapshot && !(age < SNAPSHOT_MAX_AGE_MS)) {
-      const idle = window.requestIdleCallback || ((fn) => setTimeout(fn, 1500));
       idle(() => refreshInBackground(payload));
     }
     return initial;

@@ -15,7 +15,13 @@
 
 import { copyFile, mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { fetchLiveLegaciesData, isValidPayload } from "../api/legacies.ts";
+import {
+  fetchLiveLegaciesData,
+  isValidPayload,
+  toDescriptionsPayload,
+  toMapPayload,
+  type LegaciesPayload,
+} from "../api/legacies.ts";
 
 const ROOT = join(import.meta.dir, "..");
 const PUBLIC = join(ROOT, "public");
@@ -80,14 +86,22 @@ async function deployedSnapshot() {
   return payload;
 }
 
+async function writeSnapshots(dataDir: string, payload: LegaciesPayload) {
+  await Promise.all([
+    writeFile(join(dataDir, "legacies.json"), JSON.stringify(payload)),
+    writeFile(join(dataDir, "legacies-map.json"), JSON.stringify(toMapPayload(payload))),
+    writeFile(join(dataDir, "legacies-descriptions.json"), JSON.stringify(toDescriptionsPayload(payload))),
+  ]);
+}
+
 async function snapshotData() {
   const started = Date.now();
-  const target = join(PUBLIC, "data", "legacies.json");
-  await mkdir(join(PUBLIC, "data"), { recursive: true });
+  const dataDir = join(PUBLIC, "data");
+  await mkdir(dataDir, { recursive: true });
 
   try {
     const payload = await fetchLiveLegaciesData(BUILD_FETCH);
-    await writeFile(target, JSON.stringify(payload));
+    await writeSnapshots(dataDir, payload);
     console.log(`  ✓ data snapshot: ${payload.records.length} live records in ${Date.now() - started}ms`);
     return;
   } catch (error) {
@@ -96,11 +110,15 @@ async function snapshotData() {
 
   try {
     const payload = await deployedSnapshot();
-    await writeFile(target, JSON.stringify(payload));
+    await writeSnapshots(dataDir, payload);
     console.log(`  ✓ data snapshot: carried forward ${payload.records.length} records from ${payload.meta.fetchedAt}`);
   } catch (error) {
-    // Never fail the deploy over this; the page then loads from /api/legacies.
-    await rm(target, { force: true });
+    // Never fail the deploy over this; the page then loads from /api/legacies-map or /api/legacies.
+    await Promise.all([
+      rm(join(dataDir, "legacies.json"), { force: true }),
+      rm(join(dataDir, "legacies-map.json"), { force: true }),
+      rm(join(dataDir, "legacies-descriptions.json"), { force: true }),
+    ]);
     console.warn(`  ! data snapshot skipped (${error instanceof Error ? error.message : error})`);
   }
 }
