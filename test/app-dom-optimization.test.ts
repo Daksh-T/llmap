@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import {
+  applySearchShortcutHint,
+  handleGlobalSearchShortcut,
+} from "../public/js/search-shortcut.js";
 
 type Listener = (event: any) => void;
 
@@ -363,7 +367,7 @@ async function bootApp(opts: HarnessOptions = {}) {
   const doc = new FakeDocument();
   const ids = [
     "app", "workspace", "main", "map", "mapped-count", "institution-count", "fetched-at",
-    "feature-card", "results-list", "results-note", "search-fields", "search-input", "type-filter",
+    "feature-card", "results-list", "results-note", "search-fields", "search-input", "search-shortcut-hint", "type-filter",
     "theme-dark-btn", "theme-light-btn", "sr-status", "ledger", "ledger-toggle",
     "mobile-search-btn", "search-sheet", "search-sheet-fields", "search-sheet-results", "search-sheet-close",
     "filter-chip", "filter-chip-open", "filter-chip-clear",
@@ -485,17 +489,19 @@ async function bootApp(opts: HarnessOptions = {}) {
   const fakeHistory = { replaceState() {} };
 
   const runner = new Function(
-    "window", "document", "HTMLElement", "location", "history", "localStorage",
+    "window", "document", "HTMLElement", "Node", "location", "history", "localStorage",
     "fetch", "requestAnimationFrame", "cancelAnimationFrame", "getComputedStyle",
     "createMapLibreEngine", "buildLayout", "proximityOrder", "stackDisplayPosition",
+    "applySearchShortcutHint", "handleGlobalSearchShortcut",
     APP_BODY,
   );
 
   runner(
-    win, doc, FakeElement, fakeLocation, fakeHistory,
+    win, doc, FakeElement, FakeElement, fakeLocation, fakeHistory,
     { getItem: () => null, setItem() {} },
     fakeFetch, requestAnimationFrame, cancelAnimationFrame, getComputedStyle,
     createMapLibreEngine, buildLayout, proximityOrder, stackDisplayPosition,
+    applySearchShortcutHint, handleGlobalSearchShortcut,
   );
 
   // Wait for initial async dataReady + map boot microtasks

@@ -1,5 +1,6 @@
 import { createMapLibreEngine } from "/js/map-maplibre.js";
 import { buildLayout, proximityOrder, stackDisplayPosition } from "/js/layout.js";
+import { applySearchShortcutHint, handleGlobalSearchShortcut } from "/js/search-shortcut.js";
 
 /* ─────────────────────────────────────────────────────────
    LOCATING LEGACIES ATLAS
@@ -89,6 +90,7 @@ const el = {
   resultsNote: $("results-note"),
   searchFields: $("search-fields"),
   searchInput: $("search-input"),
+  searchShortcutHint: $("search-shortcut-hint"),
   typeFilter: $("type-filter"),
   topbarControls: document.querySelector(".topbar-controls"),
   themeDarkBtn: $("theme-dark-btn"),
@@ -907,7 +909,7 @@ function selectRecord(id, { pan = false, focusDetails = false, quiet = false, an
     }
     if (!quiet) announce(`Showing details for ${rec.title}`, announceDelay);
     if (focusDetails) {
-      requestAnimationFrame(() => $("record-title")?.focus({ preventScroll: true }));
+      $("record-title")?.focus({ preventScroll: true });
     }
   } else {
     if (!quiet) cancelAnnouncement();
@@ -924,13 +926,33 @@ function selectRecord(id, { pan = false, focusDetails = false, quiet = false, an
   if (updateUrl) syncUrl();
 }
 
+function isLedgerEntryFocusable(entry) {
+  return Boolean(
+    entry &&
+    entry.offsetParent !== null &&
+    !el.ledger.classList.contains("is-collapsed") &&
+    !el.ledger.inert,
+  );
+}
+
 function closeDetails() {
   const id = state.selectedId;
   selectRecord(null);
-  // Return focus to where the record lives in the index, if visible
+  // Return focus to where the record lives in the index, if visible and interactive
   const entry = !resultsDirty && id != null ? (resultsButtonsById.get(id) ?? null) : null;
-  if (entry && entry.offsetParent !== null) entry.focus({ preventScroll: true });
-  else engine?.focus();
+  if (isLedgerEntryFocusable(entry)) {
+    entry.focus({ preventScroll: true });
+    return;
+  }
+  if (engine?.keyboardTarget) {
+    engine.focus();
+    if (document.activeElement === engine.keyboardTarget) return;
+  }
+  if (el.ledgerToggle && el.ledgerToggle.offsetParent !== null) {
+    el.ledgerToggle.focus({ preventScroll: true });
+  } else {
+    el.mobileSearchBtn?.focus({ preventScroll: true });
+  }
 }
 
 function currentQuery() {
@@ -1354,6 +1376,12 @@ el.instBackdrop.addEventListener("click", () => closeDialog(el.instModal));
 
 /* ── Global keyboard ─────────────────────────────────── */
 
+applySearchShortcutHint({
+  hintEl: el.searchShortcutHint,
+  searchInput: el.searchInput,
+  mobileSearchBtn: el.mobileSearchBtn,
+});
+
 document.addEventListener("keydown", (event) => {
   if (dialogStack.length) return;
 
@@ -1364,11 +1392,16 @@ document.addEventListener("keydown", (event) => {
     return;
   }
 
-  // "/" jumps to search, like many sites
-  if (event.key === "/" && !isTypingTarget(event.target)) {
-    event.preventDefault();
-    if (isMobile()) openSearchSheet();
-    else el.searchInput.focus();
+  // Ctrl+K / Meta+K jumps to search without intercepting single-character keys
+  if (
+    handleGlobalSearchShortcut(event, {
+      hasOpenDialog: dialogStack.length > 0,
+      isTypingTarget,
+      isMobile,
+      openSearchSheet,
+      focusSearchInput: () => el.searchInput.focus(),
+    })
+  ) {
     return;
   }
 
@@ -1376,6 +1409,8 @@ document.addEventListener("keydown", (event) => {
   if (isTypingTarget(event.target)) return;
   // Arrow keys pan the map when it has focus
   if (engine && event.target === engine.keyboardTarget) return;
+  // Keep arrow keys inside the dossier for native scrolling and handle interaction
+  if (event.target instanceof Node && el.dossier.contains(event.target)) return;
   if (!state.filtered.length) return;
 
   const currentIndex = state.filtered.findIndex((entry) => entry.id === state.selectedId);
@@ -1385,7 +1420,17 @@ document.addEventListener("keydown", (event) => {
   if (nextIndex === currentIndex) return;
 
   event.preventDefault();
-  selectRecord(state.filtered[nextIndex].id, { pan: true });
+  const nextId = state.filtered[nextIndex].id;
+  selectRecord(nextId, { pan: true });
+  const active = document.activeElement;
+  if (!active || active === document.body || !active.isConnected) {
+    const entry = !resultsDirty && nextId != null ? (resultsButtonsById.get(nextId) ?? null) : null;
+    if (isLedgerEntryFocusable(entry)) {
+      entry.focus({ preventScroll: true });
+    } else {
+      requestAnimationFrame(() => $("record-title")?.focus({ preventScroll: true }));
+    }
+  }
 });
 
 /* ═══════════════════════════════════════════════════════
