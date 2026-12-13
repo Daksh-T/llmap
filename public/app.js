@@ -115,6 +115,7 @@ const el = {
   // Dossier
   dossier: $("dossier"), dossierScroll: document.querySelector(".dossier-scroll"),
   dossierHandle: $("dossier-handle"),
+  dossierExpand: $("dossier-expand"),
   dossierClose: $("dossier-close"),
   dossierGrabber: $("dossier-grabber"),
   dossierGrabberLabel: $("dossier-grabber-label"),
@@ -170,13 +171,29 @@ function isTypingTarget(target) {
 
 const NEW_TAB_NOTE = `<span class="visually-hidden"> (opens in a new tab)</span>`;
 
+const FILTER_ANNOUNCE_DELAY = 400;
+const DIALOG_FILTER_ANNOUNCE_DELAY = 400;
+const ARROW_SELECT_ANNOUNCE_DELAY = 400;
+
 let announceTimer = 0;
-function announce(message, delay = 0) {
+let announceFrame = 0;
+function cancelAnnouncement() {
   clearTimeout(announceTimer);
+  cancelAnimationFrame(announceFrame);
+  announceTimer = 0;
+  announceFrame = 0;
+}
+function announce(message, delay = 0) {
+  cancelAnnouncement();
+  if (!el.srStatus || !message) return;
   announceTimer = setTimeout(() => {
+    announceTimer = 0;
     // Clear first so repeating the same message is still announced
     el.srStatus.textContent = "";
-    requestAnimationFrame(() => { el.srStatus.textContent = message; });
+    announceFrame = requestAnimationFrame(() => {
+      announceFrame = 0;
+      el.srStatus.textContent = message;
+    });
   }, delay);
 }
 
@@ -640,10 +657,12 @@ function setDossierOpen(open) {
  * squeezing it, so the map never resizes mid-animation. The map is told how
  * much of each side is covered, and overlay controls move out of the way.
  */
-function syncPanelInsets({ duration } = {}) {
+function syncPanelInsets({ duration, rightWidth } = {}) {
   const desktop = !isMobile();
   const left = desktop && !el.ledger.classList.contains("is-collapsed") ? el.ledger.offsetWidth : 0;
-  const right = desktop && !el.dossier.classList.contains("is-hidden") ? el.dossier.offsetWidth : 0;
+  const right = desktop && !el.dossier.classList.contains("is-hidden")
+    ? (rightWidth ?? (parseFloat(el.dossier.style.width) || el.dossier.offsetWidth))
+    : 0;
   el.workspace.style.setProperty("--ledger-offset", `${left}px`);
   el.workspace.style.setProperty("--dossier-offset", `${right}px`);
   if (prefersReducedMotion()) duration = 0;
@@ -772,7 +791,10 @@ el.resultsList.addEventListener("keydown", (event) => {
     : Math.max(0, Math.min(buttons.length - 1, index + (event.key === "ArrowDown" ? 1 : -1)));
   buttons[next].focus();
   // On desktop, moving through the list previews each memorial on the map
-  if (!isMobile()) selectRecord(Number(buttons[next].dataset.id), { pan: true, quiet: true });
+  const nextId = Number(buttons[next].dataset.id);
+  if (!isMobile() && (next !== index || nextId !== state.selectedId)) {
+    selectRecord(nextId, { pan: true, announceDelay: ARROW_SELECT_ANNOUNCE_DELAY });
+  }
 });
 
 /* ═══════════════════════════════════════════════════════
@@ -824,7 +846,7 @@ function smartFlyTo(rec, { onlyIfHidden = false } = {}) {
   engine.flyTo({ lat, lng, zoom: targetZoom, bottomInset, mode: "fly" });
 }
 
-function selectRecord(id, { pan = false, focusDetails = false, quiet = false, updateUrl = true } = {}) {
+function selectRecord(id, { pan = false, focusDetails = false, quiet = false, announceDelay = 0, updateUrl = true } = {}) {
   const normalizedId = id == null ? null : safeRecordId(id);
   const prevId = state.selectedId;
   const rec =
@@ -844,11 +866,12 @@ function selectRecord(id, { pan = false, focusDetails = false, quiet = false, up
       if (wasCollapsed) setTimeout(scrollToActive, 260);
       else scrollToActive();
     }
-    if (!quiet) announce(`Showing details for ${rec.title}`);
+    if (!quiet) announce(`Showing details for ${rec.title}`, announceDelay);
     if (focusDetails) {
       requestAnimationFrame(() => $("record-title")?.focus({ preventScroll: true }));
     }
   } else {
+    if (!quiet) cancelAnnouncement();
     setDossierOpen(false);
   }
 
@@ -875,10 +898,18 @@ function currentQuery() {
   return el.searchInput.value.trim();
 }
 
-function applyFilters({ fit = true } = {}) {
+let hasActiveFilters = false;
+let searchInputTimer = 0;
+
+function applyFilters({ fit = true, silent = false, announceDelay = FILTER_ANNOUNCE_DELAY } = {}) {
+  clearTimeout(searchInputTimer);
+  searchInputTimer = 0;
   const q = currentQuery().toLowerCase();
   const t = el.typeFilter.value;
-  const fitView = fit && (Boolean(q) || t !== "all");
+  const isFiltered = Boolean(q) || t !== "all";
+  const wasFiltered = hasActiveFilters;
+  hasActiveFilters = isFiltered;
+  const fitView = fit && isFiltered;
   state.filtered = state.records.filter((r) => {
     const hay = buildHaystack(r);
     return (!q || hay.includes(q)) && (t === "all" || (r.types?.length ? r.types.includes(t) : r.type === t));
@@ -891,12 +922,16 @@ function applyFilters({ fit = true } = {}) {
   renderResults();
   syncFilterUi();
   if (state.selectedId != null && !state.filtered.some((r) => r.id === state.selectedId))
-    selectRecord(null);
+    selectRecord(null, { quiet: silent });
   else syncUrl();
 
-  if (state.loaded && (q || t !== "all")) {
+  if (state.loaded && !silent) {
     const n = state.filtered.length;
-    announce(`${n} memorial${n === 1 ? "" : "s"} match`, 600);
+    if (isFiltered) {
+      announce(`${n} memorial${n === 1 ? "" : "s"} match`, announceDelay);
+    } else if (wasFiltered) {
+      announce(`Filters cleared. Showing all ${n} memorial${n === 1 ? "" : "s"}`, announceDelay);
+    }
   }
 }
 
@@ -920,9 +955,11 @@ function syncFilterUi() {
 }
 
 function clearFilters() {
+  clearTimeout(searchInputTimer);
+  searchInputTimer = 0;
   el.searchInput.value = "";
   el.typeFilter.value = "all";
-  applyFilters({ fit: false });
+  applyFilters({ fit: false, announceDelay: 0 });
 }
 
 /* ── URL state (shareable deep links) ─────────────────── */
@@ -989,7 +1026,6 @@ el.mobileSearchBtn.addEventListener("click", openSearchSheet);
 el.filterChipOpen.addEventListener("click", openSearchSheet);
 el.filterChipClear.addEventListener("click", () => {
   clearFilters();
-  announce("Search cleared");
   el.mobileSearchBtn.focus();
 });
 el.searchSheetClose.addEventListener("click", () => closeDialog(el.searchSheet));
@@ -1058,11 +1094,18 @@ el.dossierGrabber.addEventListener("click", () => {
    FULL-PAGE CATALOG  (all artifacts, instant search)
    ═══════════════════════════════════════════════════════ */
 
-function renderCatalogCards(list) {
-  el.catalogCount.textContent =
-    list.length === state.records.length
-      ? `${state.records.length} records`
-      : `${list.length} of ${state.records.length} records`;
+function renderCatalogCards(list, { announceStatus = false, isFiltered = list.length !== state.records.length } = {}) {
+  const total = state.records.length;
+  const count = list.length;
+  const countText = !isFiltered && count === total
+    ? `${total} record${total === 1 ? "" : "s"}`
+    : `${count} of ${total} records`;
+  el.catalogCount.textContent = countText;
+
+  if (announceStatus) {
+    const statusText = count === 0 ? "No memorials match your search" : countText;
+    announce(statusText, DIALOG_FILTER_ANNOUNCE_DELAY);
+  }
 
   if (!list.length) {
     el.catalogGrid.innerHTML = `<li class="catalog-empty">No memorials match your search.</li>`;
@@ -1103,20 +1146,24 @@ el.catalogGrid.addEventListener("click", (event) => {
   // Clear any active filters so the selected record is visible on the map
   el.searchInput.value = "";
   el.typeFilter.value = "all";
-  applyFilters({ fit: false });
+  applyFilters({ fit: false, silent: true });
   selectRecord(id, { pan: true, focusDetails: true });
 });
 
 function openCatalog(returnTo) {
   el.catalogSearch.value = "";
   renderCatalogCards(state.records);
-  openDialog(el.catalog, { initialFocus: el.catalogSearch });
+  openDialog(el.catalog, {
+    initialFocus: el.catalogSearch,
+    onClose: () => cancelAnnouncement(),
+  });
   if (returnTo) dialogStack[dialogStack.length - 1].returnFocus = returnTo;
 }
 
 el.catalogSearch.addEventListener("input", () => {
   const q = el.catalogSearch.value.trim().toLowerCase();
-  renderCatalogCards(q ? state.records.filter((r) => buildHaystack(r).includes(q)) : state.records);
+  const list = q ? state.records.filter((r) => buildHaystack(r).includes(q)) : state.records;
+  renderCatalogCards(list, { announceStatus: true, isFiltered: Boolean(q) });
 });
 
 $("mapped-btn").addEventListener("click", () => openCatalog());
@@ -1169,7 +1216,17 @@ function institutionUrl(name) {
 
 let institutionEntries = [];
 
-function renderInstitutions(list) {
+function renderInstitutions(list, { announceStatus = false, isFiltered = list.length !== institutionEntries.length } = {}) {
+  if (announceStatus) {
+    const total = institutionEntries.length;
+    const count = list.length;
+    const statusText = count === 0
+      ? "No institutions match"
+      : !isFiltered && count === total
+        ? `${total} institution${total === 1 ? "" : "s"}`
+        : `${count} of ${total} institutions`;
+    announce(statusText, DIALOG_FILTER_ANNOUNCE_DELAY);
+  }
   if (!list.length) {
     el.instList.innerHTML = `<li class="inst-empty">No institutions match.</li>`;
     return;
@@ -1205,13 +1262,17 @@ function openInstitutions(returnTo) {
   institutionEntries = [...counts.entries()].sort((a, b) => b[1] - a[1]);
   renderInstitutions(institutionEntries);
   el.instSearch.value = "";
-  openDialog(el.instModal, { initialFocus: el.instSearch });
+  openDialog(el.instModal, {
+    initialFocus: el.instSearch,
+    onClose: () => cancelAnnouncement(),
+  });
   if (returnTo) dialogStack[dialogStack.length - 1].returnFocus = returnTo;
 }
 
 el.instSearch.addEventListener("input", () => {
   const q = el.instSearch.value.trim().toLowerCase();
-  renderInstitutions(q ? institutionEntries.filter(([n]) => n.toLowerCase().includes(q)) : institutionEntries);
+  const list = q ? institutionEntries.filter(([n]) => n.toLowerCase().includes(q)) : institutionEntries;
+  renderInstitutions(list, { announceStatus: true, isFiltered: Boolean(q) });
 });
 
 $("inst-btn").addEventListener("click", () => openInstitutions());
@@ -1259,13 +1320,31 @@ document.addEventListener("keydown", (event) => {
    ═══════════════════════════════════════════════════════ */
 
 {
-  const d = el.dossier, h = el.dossierHandle;
-  const MIN = 280, MAX = 640;
-  const setWidth = (w) => {
+  const d = el.dossier, h = el.dossierHandle, expandBtn = el.dossierExpand;
+  const MIN = 280, MAX = 640, EXPANDED_W = 560, EXPAND_THRESHOLD = 460;
+  const getDefaultWidth = () => {
+    const cssVal = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--dossier-w"));
+    return Number.isFinite(cssVal) && cssVal > 0 ? Math.round(cssVal) : 370;
+  };
+  const currentWidth = () => Math.round(parseFloat(d.style.width) || d.offsetWidth || getDefaultWidth());
+  let restoreWidth = null;
+  let isExpanded = false;
+
+  const syncExpandState = (width) => {
+    isExpanded = width >= EXPAND_THRESHOLD;
+    if (!isExpanded) restoreWidth = null;
+    if (expandBtn) {
+      expandBtn.setAttribute("aria-expanded", String(isExpanded));
+      expandBtn.setAttribute("aria-label", isExpanded ? "Restore details panel" : "Expand details panel");
+    }
+  };
+
+  const setWidth = (w, { animate = false } = {}) => {
     const width = Math.round(Math.max(MIN, Math.min(MAX, w)));
     d.style.width = `${width}px`;
     h.setAttribute("aria-valuenow", String(width));
-    syncPanelInsets({ duration: 0 });
+    syncExpandState(width);
+    syncPanelInsets({ duration: animate ? undefined : 0, rightWidth: width });
     return width;
   };
   let dragging = false, sx = 0, sw = 0;
@@ -1275,6 +1354,7 @@ document.addEventListener("keydown", (event) => {
     dragging = true; sx = e.clientX; sw = d.offsetWidth;
     h.setPointerCapture(e.pointerId);
     h.classList.add("dragging");
+    d.classList.add("is-dragging");
     document.body.style.cursor = "ew-resize";
     document.body.style.userSelect = "none";
     e.preventDefault();
@@ -1287,6 +1367,7 @@ document.addEventListener("keydown", (event) => {
     if (!dragging) return;
     dragging = false;
     h.classList.remove("dragging");
+    d.classList.remove("is-dragging");
     document.body.style.cursor = "";
     document.body.style.userSelect = "";
     engine?.resize();
@@ -1296,7 +1377,7 @@ document.addEventListener("keydown", (event) => {
 
   h.addEventListener("keydown", (e) => {
     const step = e.shiftKey ? 64 : 16;
-    let width = d.offsetWidth;
+    let width = currentWidth();
     if (e.key === "ArrowLeft") width += step;
     else if (e.key === "ArrowRight") width -= step;
     else if (e.key === "Home") width = MAX;
@@ -1306,19 +1387,28 @@ document.addEventListener("keydown", (event) => {
     setWidth(width);
     engine?.resize();
   });
+
+  expandBtn?.addEventListener("click", () => {
+    if (isExpanded) {
+      const target = restoreWidth != null && restoreWidth < EXPAND_THRESHOLD ? restoreWidth : getDefaultWidth();
+      restoreWidth = null;
+      setWidth(target, { animate: true });
+    } else {
+      restoreWidth = currentWidth();
+      setWidth(EXPANDED_W, { animate: true });
+    }
+    engine?.resize();
+  });
 }
 
 /* ═══════════════════════════════════════════════════════
    BOOT
    ═══════════════════════════════════════════════════════ */
 
-{
-  let inputTimer = 0;
-  el.searchInput.addEventListener("input", () => {
-    clearTimeout(inputTimer);
-    inputTimer = setTimeout(() => applyFilters(), 120);
-  });
-}
+el.searchInput.addEventListener("input", () => {
+  clearTimeout(searchInputTimer);
+  searchInputTimer = setTimeout(() => applyFilters(), 120);
+});
 el.typeFilter.addEventListener("change", () => applyFilters());
 applyTheme(resolveInitialTheme(), { persist: false });
 setLedgerOpen(false);
@@ -1389,7 +1479,7 @@ async function refreshInBackground(previous) {
     const selected = state.selectedId;
     applyRecords(live.records);
     applyMeta(live.meta);
-    applyFilters({ fit: false });
+    applyFilters({ fit: false, silent: true });
     if (selected != null && state.records.some((r) => r.id === selected)) {
       selectRecord(selected, { quiet: true, updateUrl: false });
     }

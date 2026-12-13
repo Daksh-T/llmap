@@ -160,6 +160,17 @@ function createHarness(options: { hoverTooltips?: boolean; width?: number; heigh
 
   const popupCalls: Array<{ method: string; arg?: any }> = [];
   class MockPopup {
+    private open = false;
+    private el = {
+      setAttribute() {},
+      addEventListener() {},
+    };
+    isOpen() {
+      return this.open;
+    }
+    getElement() {
+      return this.open ? this.el : null;
+    }
     setHTML(html: string) {
       popupCalls.push({ method: "setHTML", arg: html });
       return this;
@@ -169,10 +180,12 @@ function createHarness(options: { hoverTooltips?: boolean; width?: number; heigh
       return this;
     }
     addTo(_map: any) {
+      this.open = true;
       popupCalls.push({ method: "addTo" });
       return this;
     }
     remove() {
+      this.open = false;
       popupCalls.push({ method: "remove" });
       return this;
     }
@@ -184,6 +197,7 @@ function createHarness(options: { hoverTooltips?: boolean; width?: number; heigh
 
   (globalThis as any).document = {
     querySelector: () => ({}),
+    addEventListener() {},
     createElement(tag: string) {
       if (tag === "canvas") {
         const c = createMockCanvas();
