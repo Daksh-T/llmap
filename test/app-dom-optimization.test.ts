@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "bun:test";
+import { describe, expect, it } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -139,6 +139,21 @@ class FakeElement {
     }
   }
 
+  after(...nodes: FakeElement[]) {
+    const parent = this.parentElement ?? this.doc.body;
+    const siblings = parent.children;
+    for (const node of nodes) {
+      if (node.parentElement) {
+        const prevIdx = node.parentElement.children.indexOf(node);
+        if (prevIdx >= 0) node.parentElement.children.splice(prevIdx, 1);
+      }
+      node.parentElement = parent;
+    }
+    const idx = siblings.indexOf(this);
+    if (idx >= 0) siblings.splice(idx + 1, 0, ...nodes);
+    else siblings.push(...nodes);
+  }
+
   contains(other: FakeElement | null): boolean {
     let cur = other;
     while (cur) {
@@ -241,10 +256,18 @@ class FakeElement {
   }
 
   closest(selector: string): FakeElement | null {
-    const cls = selector.startsWith(".") ? selector.slice(1) : null;
+    const parts = selector
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const checkHidden = parts.some((p) => p.includes("[hidden]"));
+    const checkInert = parts.some((p) => p.includes("[inert]"));
+    const classes = parts.filter((p) => p.startsWith(".")).map((p) => p.slice(1));
     let cur: FakeElement | null = this;
     while (cur) {
-      if (cls && cur.classList.contains(cls)) return cur;
+      if (checkHidden && (cur.hidden || cur.hasAttribute("hidden"))) return cur;
+      if (checkInert && ((cur as any).inert || cur.hasAttribute("inert"))) return cur;
+      if (classes.some((cls) => cur!.classList.contains(cls))) return cur;
       cur = cur.parentElement;
     }
     return null;
@@ -481,28 +504,72 @@ async function bootApp(opts: HarnessOptions = {}) {
 
   const fakeFetch = async (url: string) => {
     if (url === "/api/config") return new Response(JSON.stringify({}), { status: 200 });
-    if (url === "/data/legacies.json") return new Response(JSON.stringify(payload), { status: 200 });
+    if (
+      url === "/data/legacies.json" ||
+      url === "/data/legacies-map.json" ||
+      url === "/api/legacies-map" ||
+      url === "/api/legacies"
+    ) {
+      return new Response(JSON.stringify(payload), { status: 200 });
+    }
+    if (url === "/data/legacies-descriptions.json" || url === "/api/legacies-descriptions") {
+      return new Response(
+        JSON.stringify({
+          meta: payload.meta,
+          descriptions: Object.fromEntries(records.map((r) => [String(r.id), r.description])),
+        }),
+        { status: 200 },
+      );
+    }
     return new Response("Not found", { status: 404 });
   };
 
   const fakeLocation = { pathname: "/", search: opts.search ?? "", hash: "" };
   const fakeHistory = { replaceState() {} };
 
-  const runner = new Function(
+  const buildHaystackFallback = (r: any) => {
+    if (r._hay) return r._hay;
+    r._hay = [
+      r.title, r.description, r.place, r.label, r.spatial,
+      ...(r.types || []), ...(r.contexts || []), ...(r.periods || []), ...(r.people || []),
+    ]
+      .filter(Boolean)
+      .join(" ")
+      .toLowerCase();
+    return r._hay;
+  };
+  const recordsEqualFallback = (a: any[], b: any[]) => {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    return (
+      JSON.stringify(a, (k, v) => (k === "_hay" ? undefined : v)) ===
+      JSON.stringify(b, (k, v) => (k === "_hay" ? undefined : v))
+    );
+  };
+
+  const runnerParams = [
     "window", "document", "HTMLElement", "Node", "location", "history", "localStorage",
     "fetch", "requestAnimationFrame", "cancelAnimationFrame", "getComputedStyle",
     "createMapLibreEngine", "buildLayout", "proximityOrder", "stackDisplayPosition",
     "applySearchShortcutHint", "handleGlobalSearchShortcut",
-    APP_BODY,
-  );
-
-  runner(
+  ];
+  const runnerArgs: any[] = [
     win, doc, FakeElement, FakeElement, fakeLocation, fakeHistory,
     { getItem: () => null, setItem() {} },
     fakeFetch, requestAnimationFrame, cancelAnimationFrame, getComputedStyle,
     createMapLibreEngine, buildLayout, proximityOrder, stackDisplayPosition,
     applySearchShortcutHint, handleGlobalSearchShortcut,
-  );
+  ];
+  if (!/\b(?:function|const|let|var)\s+buildHaystack\b/.test(APP_BODY)) {
+    runnerParams.push("buildHaystack");
+    runnerArgs.push(buildHaystackFallback);
+  }
+  if (!/\b(?:function|const|let|var)\s+recordsEqual\b/.test(APP_BODY)) {
+    runnerParams.push("recordsEqual");
+    runnerArgs.push(recordsEqualFallback);
+  }
+
+  const runner = new Function(...runnerParams, APP_BODY);
+  runner(...runnerArgs);
 
   // Wait for initial async dataReady + map boot microtasks
   await new Promise((r) => setTimeout(r, 20));
@@ -528,8 +595,6 @@ async function bootApp(opts: HarnessOptions = {}) {
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 describe("Atlas DOM optimizations (public/app.js)", () => {
-  afterEach(() => {});
-
   it("defers #results-list build on desktop boot while updating #results-note immediately", async () => {
     const { doc } = await bootApp({ mobile: false, recordCount: 346 });
     const resultsList = doc.getElementById("results-list")!;
@@ -689,7 +754,9 @@ describe("Atlas DOM optimizations (public/app.js)", () => {
     expect(resultsList.querySelectorAllCalls).toBe(0);
 
     // closeDetails returns focus to the previously selected button without querySelector
-    doc.getElementById("dossier-close")!.dispatchEvent({ type: "click" });
+    const dossierClose = doc.getElementById("dossier-close")!;
+    dossierClose.focus();
+    dossierClose.dispatchEvent({ type: "click" });
     expect(doc.activeElement).toBe(btn0);
     expect(resultsList.querySelectorCalls).toBe(0);
     expect(resultsList.querySelectorAllCalls).toBe(0);
