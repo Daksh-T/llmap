@@ -50,7 +50,7 @@ const RUNTIME_FETCH: Required<FetchOptions> = {
 
 type UpstreamItem = Record<string, any>;
 
-type LegaciesRecord = {
+export type LegaciesRecord = {
   id: number;
   title: string;
   description: string | null;
@@ -68,6 +68,10 @@ type LegaciesRecord = {
   label: string | null;
   people: string[];
   image: string | null;
+  /** Medium (or square) thumbnail derivative URL; omitted when identical to image. */
+  thumb?: string | null;
+  /** Square thumbnail derivative URL; omitted when identical to image or thumb. */
+  square?: string | null;
   itemUrl: string;
   /** Last edit in the source collection (ISO 8601); absent in older snapshots. */
   modified?: string | null;
@@ -228,7 +232,7 @@ function parseIsoDate(value: unknown) {
   return Number.isFinite(time) ? new Date(time).toISOString() : null;
 }
 
-function normalizeRecord(item: UpstreamItem, siteItemUrl: string): LegaciesRecord | null {
+export function normalizeRecord(item: UpstreamItem, siteItemUrl: string): LegaciesRecord | null {
   const id = parseRecordId(item["o:id"]);
   if (id == null) return null;
 
@@ -254,6 +258,15 @@ function normalizeRecord(item: UpstreamItem, siteItemUrl: string): LegaciesRecor
   const people = getDisplayValues(item["bio:agent"]);
   const label = marker?.["o-module-mapping:label"] ?? place ?? spatial ?? null;
 
+  const thumbs = item["thumbnail_display_urls"];
+  const large = typeof thumbs?.large === "string" && thumbs.large ? thumbs.large : null;
+  const medium = typeof thumbs?.medium === "string" && thumbs.medium ? thumbs.medium : null;
+  const squareUrl = typeof thumbs?.square === "string" && thumbs.square ? thumbs.square : null;
+  const image = large ?? medium ?? squareUrl ?? null;
+  const thumbCandidate = medium ?? squareUrl ?? null;
+  const thumb = thumbCandidate && thumbCandidate !== image ? thumbCandidate : undefined;
+  const square = squareUrl && squareUrl !== image && squareUrl !== thumb ? squareUrl : undefined;
+
   return {
     id,
     title,
@@ -271,11 +284,9 @@ function normalizeRecord(item: UpstreamItem, siteItemUrl: string): LegaciesRecor
     place,
     label,
     people,
-    image:
-      item["thumbnail_display_urls"]?.large ??
-      item["thumbnail_display_urls"]?.medium ??
-      item["thumbnail_display_urls"]?.square ??
-      null,
+    image,
+    ...(thumb ? { thumb } : {}),
+    ...(square ? { square } : {}),
     itemUrl: `${siteItemUrl}/${id}`,
     modified: parseIsoDate(item["o:modified"]?.["@value"] ?? item["o:created"]?.["@value"]),
   };

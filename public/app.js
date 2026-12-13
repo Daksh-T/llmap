@@ -1231,8 +1231,9 @@ function renderCatalogCards(list, { announceStatus = false, isFiltered = list.le
     if (recordId == null) return "";
     const siteLabel = r.label || r.place || r.spatial || null;
     const showRecordTitle = siteLabel && siteLabel !== r.title;
-    const thumb = r.image
-      ? `<img class="cat-thumb" src="${esc(r.image)}" alt="" loading="lazy" decoding="async" />`
+    const thumbUrl = r.thumb ?? r.square ?? r.image;
+    const thumb = thumbUrl
+      ? `<img class="cat-thumb" src="${esc(thumbUrl)}" alt="" loading="lazy" decoding="async" />`
       : `<span class="cat-placeholder" aria-hidden="true"><span class="cat-ph-dot" style="background:${typeColor(r.type)}"></span></span>`;
     return `
       <li class="cat-item">

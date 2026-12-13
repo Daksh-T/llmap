@@ -279,10 +279,11 @@ function indexPage(base: string, records: Rec[]) {
   const item = (r: Rec) => {
     const place = placeOf(r);
     const where = place && place !== r.spatial && !r.spatial?.startsWith(place) ? place : null;
+    const thumb = r.square ?? r.thumb ?? r.image;
     return `<li class="memorial-card">
       ${
-        r.image
-          ? `<img class="thumb" src="${esc(r.image)}" alt="" width="56" height="56" loading="lazy" decoding="async">`
+        thumb
+          ? `<img class="thumb" src="${esc(thumb)}" alt="" width="56" height="56" loading="lazy" decoding="async">`
           : `<span class="thumb thumb-empty" aria-hidden="true"></span>`
       }
       <div class="card-text">
