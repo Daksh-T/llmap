@@ -1,5 +1,10 @@
 import { describe, expect, it } from "bun:test";
-import { buildHaystack, hasCachedHaystack, recordsEqual } from "../public/js/records.js";
+import {
+  buildHaystack,
+  hasCachedHaystack,
+  invalidateHaystack,
+  recordsEqual,
+} from "../public/js/records.js";
 
 function makeRecord(overrides: Record<string, any> = {}) {
   return {
@@ -82,6 +87,51 @@ describe("buildHaystack", () => {
     expect(buildHaystack(emptyRec)).toBe("");
     expect(hasCachedHaystack(emptyRec)).toBe(true);
     expect("_hay" in emptyRec).toBe(false);
+  });
+
+  it("recomputes automatically when r.description is lazily populated or updated", () => {
+    const rec = makeRecord({ description: null });
+
+    const before = buildHaystack(rec);
+    expect(hasCachedHaystack(rec)).toBe(true);
+    expect(before).not.toContain("abolitionist");
+    expect("_hay" in rec).toBe(false);
+
+    // Simulate PR #4 lazily populating description on the existing record object
+    rec.description = "Dedicated to local abolitionist organizers.";
+    const afterPopulate = buildHaystack(rec);
+    expect(afterPopulate).toContain("abolitionist");
+    expect(afterPopulate).not.toBe(before);
+    expect("_hay" in rec).toBe(false);
+
+    // Subsequent update to description also invalidates and recomputes
+    rec.description = "Revised historical context for the monument.";
+    const afterUpdate = buildHaystack(rec);
+    expect(afterUpdate).toContain("revised historical context");
+    expect(afterUpdate).not.toContain("abolitionist");
+    expect("_hay" in rec).toBe(false);
+  });
+
+  it("clears cached entry via invalidateHaystack(r) and recomputes on next call", () => {
+    const rec = makeRecord({ title: "Original Title" });
+
+    expect(buildHaystack(rec)).toContain("original title");
+    expect(hasCachedHaystack(rec)).toBe(true);
+
+    // Mutate a non-description field; cached value remains until invalidated
+    rec.title = "Renamed Landmark";
+    expect(buildHaystack(rec)).toContain("original title");
+    expect(buildHaystack(rec)).not.toContain("renamed landmark");
+
+    expect(invalidateHaystack(rec)).toBe(true);
+    expect(hasCachedHaystack(rec)).toBe(false);
+    expect(invalidateHaystack(rec)).toBe(false);
+
+    const recomputed = buildHaystack(rec);
+    expect(hasCachedHaystack(rec)).toBe(true);
+    expect(recomputed).toContain("renamed landmark");
+    expect(recomputed).not.toContain("original title");
+    expect("_hay" in rec).toBe(false);
   });
 });
 

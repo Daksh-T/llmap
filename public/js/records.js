@@ -10,7 +10,8 @@
 const haystackCache = new WeakMap();
 
 export function buildHaystack(r) {
-  if (haystackCache.has(r)) return haystackCache.get(r);
+  const cached = haystackCache.get(r);
+  if (cached && cached.desc === r.description) return cached.hay;
   const hay = [
     r.title,
     r.description,
@@ -25,8 +26,12 @@ export function buildHaystack(r) {
     .filter(Boolean)
     .join(" ")
     .toLowerCase();
-  haystackCache.set(r, hay);
+  haystackCache.set(r, { desc: r.description, hay });
   return hay;
+}
+
+export function invalidateHaystack(r) {
+  return haystackCache.delete(r);
 }
 
 export function hasCachedHaystack(r) {
