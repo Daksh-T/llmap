@@ -369,9 +369,9 @@ export async function createMapLibreEngine(container, options) {
     if (overlay.width !== targetW || overlay.height !== targetH) {
       overlay.width = targetW;
       overlay.height = targetH;
-      overlay.style.width = `${w}px`;
-      overlay.style.height = `${h}px`;
     }
+    overlay.style.width = `${w}px`;
+    overlay.style.height = `${h}px`;
   }
 
   syncOverlaySize();
@@ -673,7 +673,7 @@ export async function createMapLibreEngine(container, options) {
         ringGeom: m.count > 1 ? ringGeometry(m.count, m.size) : null,
         ringSprite: null,
       }));
-      visible.length = 0;
+      if (descriptors.length === 0) visible.length = 0;
       lastZoom = NaN;
       map.triggerRepaint();
     },

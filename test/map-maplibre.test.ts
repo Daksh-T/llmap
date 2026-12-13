@@ -307,6 +307,15 @@ describe("createMapLibreEngine optimizations", () => {
     h.resetLayoutReads();
     h.mapInstance.emit("render");
     expect(h.getLayoutReads()).toEqual({ w: 0, h: 0 });
+
+    // Inverse viewport/DPR change keeping same backing pixels still updates CSS size
+    h.setViewportSize(2048, 1536);
+    (globalThis as any).window.devicePixelRatio = 1;
+    h.mapInstance.emit("resize");
+    expect(overlay.width).toBe(2048);
+    expect(overlay.height).toBe(1536);
+    expect(overlay.style.width).toBe("2048px");
+    expect(overlay.style.height).toBe("1536px");
   });
 
   it("reuses a single coordinate tuple for map.project and draws the active marker last without sorting", async () => {
@@ -477,5 +486,58 @@ describe("createMapLibreEngine optimizations", () => {
       { method: "setLngLat", arg: [200, 100] },
       { method: "addTo" },
     ]);
+  });
+
+  it("retains last-frame visible markers across setMarkers() until the next render frame, and clears immediately when empty", async () => {
+    const clicked: number[] = [];
+    const h = createHarness({ hoverTooltips: true });
+    activeRestore = h.restore;
+
+    const engine = await createMapLibreEngine(h.container, {
+      theme: "dark",
+      hoverTooltips: true,
+      onMarkerClick: (gi: number) => clicked.push(gi),
+    });
+
+    engine.setMarkers([makeDescriptor(0, 100, 100, { active: false, count: 2 })]);
+    h.mapInstance.emit("render");
+
+    // Calling setMarkers() with updated descriptors (e.g. after selecting a marker)
+    // must not leave a dead window before the next render frame.
+    engine.setMarkers([makeDescriptor(0, 100, 100, { active: true, count: 2 })]);
+
+    let prevented = false;
+    h.mapInstance.emit("dblclick", {
+      point: { x: 100, y: 100 },
+      preventDefault() {
+        prevented = true;
+      },
+    });
+    expect(prevented).toBe(true);
+
+    h.mapInstance.emit("click", { point: { x: 100, y: 100 } });
+    expect(clicked).toEqual([0]);
+
+    // After the next render frame, visible is repopulated with the new descriptors
+    clicked.length = 0;
+    engine.setMarkers([makeDescriptor(1, 250, 150, { active: false, count: 1 })]);
+    h.mapInstance.emit("render");
+    h.mapInstance.emit("click", { point: { x: 100, y: 100 } });
+    h.mapInstance.emit("click", { point: { x: 250, y: 150 } });
+    expect(clicked).toEqual([1]);
+
+    // Clearing markers with an empty array clears visible immediately before render
+    clicked.length = 0;
+    engine.setMarkers([]);
+    prevented = false;
+    h.mapInstance.emit("dblclick", {
+      point: { x: 250, y: 150 },
+      preventDefault() {
+        prevented = true;
+      },
+    });
+    h.mapInstance.emit("click", { point: { x: 250, y: 150 } });
+    expect(prevented).toBe(false);
+    expect(clicked).toEqual([]);
   });
 });
