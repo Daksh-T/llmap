@@ -313,7 +313,7 @@ describe.skipIf(!chromePath)("dossier keyboard focus and arrow-key guard", () =>
     await cdp.send("Page.navigate", { url: "about:blank" });
     await cdp.waitFor(`location.href === 'about:blank'`);
     await cdp.send("Page.navigate", { url: `${baseUrl}${pathAndQuery}` });
-    await cdp.waitFor(`document.querySelectorAll('#results-list .ledger-entry').length === 3`);
+    await cdp.waitFor(`document.getElementById('results-note')?.textContent === '3 memorials'`);
     await Bun.sleep(320);
   }
 
