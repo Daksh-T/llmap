@@ -451,6 +451,24 @@ describe("compact map and descriptions projections", () => {
     expect(hydrated.itemUrl).toBe("https://locatinglegacies.org/index.php/s/hub/item/99");
   });
 
+  it("preserves thumb and square when present and omits them when absent in toMapPayload()", () => {
+    const base = snapshotPayload([1, 2, 3], "2026-01-01T00:00:00.000Z");
+    base.records[0].thumb = "https://example.com/1-medium.jpg";
+    base.records[0].square = "https://example.com/1-square.jpg";
+    base.records[1].thumb = null;
+    base.records[1].square = null;
+
+    const mapPayload = toMapPayload(base);
+
+    expect(mapPayload.records[0].thumb).toBe("https://example.com/1-medium.jpg");
+    expect(mapPayload.records[0].square).toBe("https://example.com/1-square.jpg");
+
+    expect("thumb" in mapPayload.records[1]).toBe(false);
+    expect("square" in mapPayload.records[1]).toBe(false);
+    expect("thumb" in mapPayload.records[2]).toBe(false);
+    expect("square" in mapPayload.records[2]).toBe(false);
+  });
+
   it("serves /api/legacies-map and /api/legacies-descriptions from cached payload without extra crawls", async () => {
     let fetchCalls = 0;
     globalThis.fetch = (async () => {

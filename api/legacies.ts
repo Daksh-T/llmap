@@ -68,6 +68,8 @@ type LegaciesRecord = {
   label: string | null;
   people: string[];
   image: string | null;
+  thumb?: string | null;
+  square?: string | null;
   itemUrl: string;
   /** Last edit in the source collection (ISO 8601); absent in older snapshots. */
   modified?: string | null;
@@ -98,6 +100,8 @@ export type LegaciesMapRecord = {
   label?: string | null;
   people: string[];
   image: string | null;
+  thumb?: string | null;
+  square?: string | null;
   itemUrl?: string;
 };
 
@@ -149,6 +153,12 @@ export function toMapPayload(payload: LegaciesPayload): LegaciesMapPayload {
         people: r.people,
         image: r.image,
       };
+      if (r.thumb) {
+        compact.thumb = r.thumb;
+      }
+      if (r.square) {
+        compact.square = r.square;
+      }
       const fallbackLabel = r.place ?? r.spatial ?? null;
       if (r.label != null && r.label !== fallbackLabel) {
         compact.label = r.label;
