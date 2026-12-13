@@ -52,7 +52,7 @@ h2 { font: 600 21px/1.25 var(--serif); color: var(--heading); margin: 40px 0 12p
 
 /* ── /memorials ── */
 .toc { margin-top: 28px; }
-.toc-title { font: 520 11px var(--sans); letter-spacing: 0.08em; text-transform: uppercase; color: var(--dim); margin: 0 0 10px; }
+.toc-title { font: 520 11px var(--sans); letter-spacing: 0.08em; text-transform: uppercase; color: var(--dim); margin: 0 0 10px; scroll-margin-top: 16px; }
 .toc ul {
   list-style: none; padding: 0; margin: 0;
   display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px;
@@ -104,7 +104,8 @@ h2 { font: 600 21px/1.25 var(--serif); color: var(--heading); margin: 40px 0 12p
 .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--dot); flex: none; }
 .back-top { margin: 10px 0 0; font: 450 13px var(--sans); }
 .back-top a { display: inline-block; min-height: 24px; padding: 4px 0; }
-.school-head h2:focus, .toc-title:focus { outline: none; }
+.school-head h2:focus:not(:focus-visible), .toc-title:focus:not(:focus-visible) { outline: none; }
+.school-head h2:focus-visible, .toc-title:focus-visible { outline: 2px solid var(--focus); outline-offset: 4px; }
 @media (max-width: 520px) {
   .memorial-grid { grid-template-columns: minmax(0, 1fr); }
   .toc ul { grid-template-columns: 1fr 1fr; gap: 6px; }
@@ -118,6 +119,7 @@ h2 { font: 600 21px/1.25 var(--serif); color: var(--heading); margin: 40px 0 12p
 @media (forced-colors: active) {
   .toc li a, .thumb { border-color: CanvasText; }
   .memorial-card:has(a:focus-visible) { outline-color: Highlight; }
+  .school-head h2:focus-visible, .toc-title:focus-visible { outline-color: Highlight; }
 }
 
 .crumbs ol { list-style: none; display: flex; flex-wrap: wrap; gap: 6px; padding: 0; margin: 0 0 20px; font: 520 12px var(--sans); color: var(--dim); }

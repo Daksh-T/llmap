@@ -870,7 +870,7 @@ function selectRecord(id, { pan = false, focusDetails = false, quiet = false, an
     }
     if (!quiet) announce(`Showing details for ${rec.title}`, announceDelay);
     if (focusDetails) {
-      requestAnimationFrame(() => $("record-title")?.focus({ preventScroll: true }));
+      $("record-title")?.focus({ preventScroll: true });
     }
   } else {
     if (!quiet) cancelAnnouncement();
