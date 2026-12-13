@@ -542,15 +542,162 @@ describe.skipIf(!chromePath)("mobile dossier modal and inert background (WCAG 2.
     const errorClosed = await cdp.eval(`(() => ({
       dossierHidden: document.getElementById('dossier').classList.contains('is-hidden'),
       dossierInert: document.getElementById('dossier').hasAttribute('inert'),
+      dossierRole: document.getElementById('dossier').getAttribute('role'),
+      dossierAriaModal: document.getElementById('dossier').getAttribute('aria-modal'),
       appInert: document.getElementById('app').hasAttribute('inert'),
       activeId: document.activeElement?.id,
     }))()`);
     expect(errorClosed).toEqual({
       dossierHidden: true,
       dossierInert: true,
+      dossierRole: null,
+      dossierAriaModal: null,
       appInert: false,
       activeId: "mobile-search-btn",
     });
     failDataRequests = false;
+  });
+
+  it("omits role=dialog and aria-modal on closed mobile #dossier so map tooltip Escape is not blocked", async () => {
+    failDataRequests = false;
+    await openPage("/", { width: 390, height: 844, mobile: true });
+    await cdp.waitFor(`window.__atlas?.state?.loaded === true`);
+    await Bun.sleep(100);
+
+    const initialClosed = await cdp.eval(`(() => {
+      const dossier = document.getElementById('dossier');
+      return {
+        dossierHidden: dossier.classList.contains('is-hidden'),
+        role: dossier.getAttribute('role'),
+        ariaModal: dossier.getAttribute('aria-modal'),
+        matchingOpenModal: Boolean(document.querySelector('[role="dialog"][aria-modal="true"]:not([hidden])')),
+      };
+    })()`);
+    expect(initialClosed).toEqual({
+      dossierHidden: true,
+      role: null,
+      ariaModal: null,
+      matchingOpenModal: false,
+    });
+
+    // Open #dossier -> role and aria-modal are set
+    await cdp.click("#mobile-search-btn");
+    await cdp.waitFor(`!document.getElementById('search-sheet').hasAttribute('hidden') && document.querySelector('.ledger-entry')`);
+    await cdp.click(".ledger-entry");
+    await cdp.waitFor(`!document.getElementById('dossier').classList.contains('is-hidden')`);
+    await Bun.sleep(100);
+
+    const whileOpen = await cdp.eval(`(() => {
+      const dossier = document.getElementById('dossier');
+      return {
+        role: dossier.getAttribute('role'),
+        ariaModal: dossier.getAttribute('aria-modal'),
+        matchingOpenModal: Boolean(document.querySelector('[role="dialog"][aria-modal="true"]:not([hidden])')),
+      };
+    })()`);
+    expect(whileOpen).toEqual({
+      role: "dialog",
+      ariaModal: "true",
+      matchingOpenModal: true,
+    });
+
+    // Close #dossier -> role and aria-modal are removed again
+    await cdp.pressKey("Escape");
+    await Bun.sleep(100);
+
+    const afterClose = await cdp.eval(`(() => {
+      const dossier = document.getElementById('dossier');
+      return {
+        dossierHidden: dossier.classList.contains('is-hidden'),
+        role: dossier.getAttribute('role'),
+        ariaModal: dossier.getAttribute('aria-modal'),
+        matchingOpenModal: Boolean(document.querySelector('[role="dialog"][aria-modal="true"]:not([hidden])')),
+      };
+    })()`);
+    expect(afterClose).toEqual({
+      dossierHidden: true,
+      role: null,
+      ariaModal: null,
+      matchingOpenModal: false,
+    });
+  });
+
+  it("inserts open #dossier underneath an active modal on desktop->mobile resize so closing the overlay keeps #app inert", async () => {
+    failDataRequests = false;
+    await openPage("/?id=1755", { width: 1280, height: 800, mobile: false });
+    await cdp.waitFor(
+      `document.querySelector('#dossier') && !document.querySelector('#dossier').classList.contains('is-hidden') && document.querySelector('#mapped-btn')`,
+    );
+    await Bun.sleep(150);
+
+    // Open #catalog on desktop while #dossier is already open
+    await cdp.click("#mapped-btn");
+    await cdp.waitFor(`!document.getElementById('catalog').hasAttribute('hidden')`);
+    await Bun.sleep(100);
+
+    // Resize desktop -> mobile while both #dossier and #catalog are open
+    await setViewport(390, 844, true);
+    await cdp.waitFor(`document.getElementById('dossier').parentElement?.tagName === 'BODY'`);
+    await Bun.sleep(150);
+
+    const whileCatalogOnTop = await cdp.eval(`(() => {
+      const dossier = document.getElementById('dossier');
+      return {
+        catalogHidden: document.getElementById('catalog').hasAttribute('hidden'),
+        dossierHidden: dossier.classList.contains('is-hidden'),
+        dossierRole: dossier.getAttribute('role'),
+        dossierAriaModal: dossier.getAttribute('aria-modal'),
+        dossierInert: dossier.hasAttribute('inert'),
+        appInert: document.getElementById('app').hasAttribute('inert'),
+      };
+    })()`);
+    expect(whileCatalogOnTop).toEqual({
+      catalogHidden: false,
+      dossierHidden: false,
+      dossierRole: "dialog",
+      dossierAriaModal: "true",
+      dossierInert: true,
+      appInert: true,
+    });
+
+    // Close #catalog -> #app MUST stay inert while mobile #dossier remains open and active
+    await cdp.pressKey("Escape");
+    await cdp.waitFor(`document.getElementById('catalog').hasAttribute('hidden')`);
+    await Bun.sleep(120);
+
+    const afterCatalogClose = await cdp.eval(`(() => {
+      const dossier = document.getElementById('dossier');
+      return {
+        catalogHidden: document.getElementById('catalog').hasAttribute('hidden'),
+        dossierHidden: dossier.classList.contains('is-hidden'),
+        dossierInert: dossier.hasAttribute('inert'),
+        appInert: document.getElementById('app').hasAttribute('inert'),
+        activeInsideDossier: dossier.contains(document.activeElement),
+      };
+    })()`);
+    expect(afterCatalogClose).toEqual({
+      catalogHidden: true,
+      dossierHidden: false,
+      dossierInert: false,
+      appInert: true,
+      activeInsideDossier: true,
+    });
+
+    // Pressing Escape again closes #dossier and clears #app inert
+    await cdp.pressKey("Escape");
+    await Bun.sleep(100);
+
+    const afterDossierClose = await cdp.eval(`(() => ({
+      dossierHidden: document.getElementById('dossier').classList.contains('is-hidden'),
+      dossierInert: document.getElementById('dossier').hasAttribute('inert'),
+      dossierRole: document.getElementById('dossier').getAttribute('role'),
+      appInert: document.getElementById('app').hasAttribute('inert'),
+    }))()`);
+    expect(afterDossierClose).toEqual({
+      dossierHidden: true,
+      dossierInert: true,
+      dossierRole: null,
+      appInert: false,
+    });
   });
 });

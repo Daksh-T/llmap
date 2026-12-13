@@ -298,8 +298,19 @@ function closeDialog(dialog, { restoreFocus = true, runOnClose = true } = {}) {
   syncInert();
   syncPanelsOpen();
   if (runOnClose) entry.onClose?.();
-  if (restoreFocus && canReceiveFocus(entry.returnFocus)) {
-    entry.returnFocus.focus({ preventScroll: true });
+  if (restoreFocus) {
+    if (canReceiveFocus(entry.returnFocus)) {
+      entry.returnFocus.focus({ preventScroll: true });
+    } else {
+      const nextTop = dialogStack[dialogStack.length - 1]?.dialog ?? null;
+      if (nextTop) {
+        const target =
+          nextTop === el.dossier
+            ? $("record-title") || el.dossierClose
+            : nextTop.querySelector(FOCUSABLE);
+        if (canReceiveFocus(target)) target.focus({ preventScroll: true });
+      }
+    }
   }
   return entry;
 }
@@ -660,10 +671,21 @@ function renderFeature(rec) {
 
 /* ── Dossier visibility (side panel / bottom sheet) ───── */
 
+function syncDossierDialogAttrs(open = !el.dossier.classList.contains("is-hidden")) {
+  if (open && isMobile()) {
+    el.dossier.setAttribute("role", "dialog");
+    el.dossier.setAttribute("aria-modal", "true");
+  } else {
+    el.dossier.removeAttribute("role");
+    el.dossier.removeAttribute("aria-modal");
+  }
+}
+
 function setDossierOpen(open) {
   el.dossier.classList.toggle("is-hidden", !open);
   if (!open) setDossierExpanded(false);
   document.body.classList.toggle("has-dossier", open);
+  syncDossierDialogAttrs(open);
 
   if (open && isMobile()) {
     if (!isDialogOpen(el.dossier)) {
@@ -1066,22 +1088,32 @@ function applyLayout() {
     el.ledger.removeAttribute("inert");
     el.ledger.classList.remove("is-collapsed");
     if (el.dossier.parentElement !== document.body) el.app.after(el.dossier);
-    el.dossier.setAttribute("role", "dialog");
-    el.dossier.setAttribute("aria-modal", "true");
-    if (dossierOpen && dialogStack.length === 0) {
-      openDialog(el.dossier, {
-        initialFocus: $("record-title") || el.dossierClose,
-        manageHidden: false,
-      });
+    syncDossierDialogAttrs(dossierOpen);
+    if (dossierOpen && !isDialogOpen(el.dossier)) {
+      if (dialogStack.length === 0) {
+        openDialog(el.dossier, {
+          initialFocus: $("record-title") || el.dossierClose,
+          manageHidden: false,
+        });
+      } else {
+        dialogStack.unshift({
+          dialog: el.dossier,
+          returnFocus: null,
+          onClose: undefined,
+          manageHidden: false,
+        });
+        syncInert();
+        syncPanelsOpen();
+      }
     } else {
       syncInert();
+      syncPanelsOpen();
     }
   } else {
     if (isDialogOpen(el.searchSheet)) closeDialog(el.searchSheet, { restoreFocus: false });
     if (isDialogOpen(el.dossier)) closeDialog(el.dossier, { restoreFocus: false, runOnClose: false });
     if (el.dossier.parentElement !== el.workspace) el.workspace.append(el.dossier);
-    el.dossier.removeAttribute("role");
-    el.dossier.removeAttribute("aria-modal");
+    syncDossierDialogAttrs(false);
     el.topbarControls.prepend(el.searchFields);
     el.workspace.prepend(el.ledger);
     setLedgerOpen(state.selectedId != null);
