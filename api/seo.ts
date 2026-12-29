@@ -124,7 +124,7 @@ function layout({
 <meta property="og:title" content="${esc(title)}">
 <meta property="og:description" content="${esc(description)}">
 <meta property="og:url" content="${esc(canonical)}">
-<meta property="og:image" content="${esc(image || new URL("/og-image.jpg", canonical).toString())}">
+<meta property="og:image" content="${esc(image || new URL("/atlas-preview.jpg", canonical).toString())}">
 <meta property="og:image:alt" content="${esc(image ? `Photograph: ${title.split(" | ")[0]}` : `${SITE_NAME}: a map of memorials across U.S. campuses`)}">
 <meta property="og:locale" content="en_US">
 <meta name="twitter:card" content="${image ? "summary" : "summary_large_image"}">
